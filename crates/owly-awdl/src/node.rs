@@ -124,6 +124,10 @@ pub struct Config {
     /// for radios whose firmware never sends group frames from an ad-hoc
     /// cell and resets when its queue stalls (Intel 8265).
     pub unicast_groups: bool,
+    /// Send a MIF every 110 TU and no PSF, instead of a PSF every 110 TU
+    /// and a MIF in the middle of every slot: 9 action frames a second
+    /// rather than 24, as Google's AWDL implementation sends them.
+    pub mif_only: bool,
 }
 
 impl Config {
@@ -143,6 +147,7 @@ impl Config {
             neighbour_echo: true,
             max_peers: MAX_PEERS,
             unicast_groups: false,
+            mif_only: false,
         }
     }
 }
@@ -568,7 +573,7 @@ impl Node {
                 self.next_tick = self.next_tick.plus(TICK_US);
             }
         }
-        if now >= self.next_psf {
+        if !self.cfg.mif_only && now >= self.next_psf {
             let f = self.action_frame(now, frame::subtype::PSF);
             out.push(Action::Transmit { at: now, frame: f });
             let interval = PSF_INTERVAL_TU as u64 * TU;
@@ -577,10 +582,18 @@ impl Node {
             }
         }
         if now >= self.next_mif {
-            // In the middle of the slot.
             let f = self.action_frame(now, frame::subtype::MIF);
             out.push(Action::Transmit { at: now, frame: f });
-            self.next_mif = now.plus(self.clock.next_slot_us(now) + SLOT_US / 2);
+            if self.cfg.mif_only {
+                // In the PSF's place.
+                let interval = PSF_INTERVAL_TU as u64 * TU;
+                while self.next_mif <= now {
+                    self.next_mif = self.next_mif.plus(interval);
+                }
+            } else {
+                // In the middle of the slot.
+                self.next_mif = now.plus(self.clock.next_slot_us(now) + SLOT_US / 2);
+            }
         }
         if self.cfg.neighbour_echo && now >= self.next_echo {
             self.next_echo = now.plus(ECHO_US);
@@ -864,7 +877,10 @@ impl Node {
 
     /// When to be called back.
     fn deadline(&self, now: Time) -> Time {
-        let mut t = self.next_tick.min(self.next_psf).min(self.next_mif);
+        let mut t = self.next_tick.min(self.next_mif);
+        if !self.cfg.mif_only {
+            t = t.min(self.next_psf);
+        }
         if self.cfg.neighbour_echo {
             t = t.min(self.next_echo);
         }

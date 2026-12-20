@@ -10,6 +10,7 @@
 //! tx_rate = "mcs7"         # overrides the driver's tx_rate: the data frame rate
 //! hostapd = "/usr/sbin/hostapd" # for a hidden AP, on cards with no ad-hoc mode; else found on PATH
 //! tx_amsdu = true          # send unicast as A-MSDUs where the peer takes them
+//! mif_only = true          # send a MIF every 110 TU and no PSF
 //! ```
 //!
 //! `country` matters where the kernel's regulatory domain is the world's
@@ -44,6 +45,8 @@ pub struct Config {
     pub hostapd: Option<PathBuf>,
     #[serde(default)]
     pub tx_amsdu: bool,
+    #[serde(default)]
+    pub mif_only: bool,
 }
 
 impl Config {
@@ -93,6 +96,7 @@ impl Config {
             aggregation: self.aggregation,
             tx_rate,
             tx_amsdu: self.tx_amsdu,
+            mif_only: self.mif_only,
             hostapd: self.hostapd.unwrap_or_else(crate::injection::hostapd),
             quirks: Quirks::load(Path::new(quirks::OVERRIDES))?,
             run_dir,

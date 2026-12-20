@@ -483,6 +483,36 @@ fn psfs_every_110_tu_and_a_mif_every_slot() {
 }
 
 #[test]
+fn mif_only_sends_a_mif_every_110_tu_and_no_psf() {
+    let radio = RadioConstraints {
+        channel: Channel(6),
+        presence: Presence::Fixed,
+    };
+    let mut cfg = Config::new(US, "owly", radio);
+    cfg.mif_only = true;
+    let mut n = Node::new(cfg, START);
+    let mut t = START;
+    let mut mif = Vec::new();
+    while t < START.plus(1_000_000) {
+        let a: Vec<Action> = n.handle(Input::Timer(t)).collect();
+        for f in transmits(&a) {
+            if let Ok(frame::Received::Action { subtype, .. }) = frame::parse(&f.bytes) {
+                assert_eq!(subtype, subtype::MIF);
+                mif.push(t);
+            }
+        }
+        let Some(Action::ArmTimer(next)) = a.last() else {
+            panic!("no timer")
+        };
+        assert!(*next > t);
+        t = *next;
+    }
+    assert_eq!(mif.first(), Some(&START));
+    assert!(mif.windows(2).all(|w| w[1].since(w[0]) == 110 * TU));
+    assert_eq!(mif.len(), 9);
+}
+
+#[test]
 fn weak_frames_are_ignored_and_known_peers_kept_a_little_longer() {
     let mut n = node(6, Presence::Fixed);
     let f = phone_frame(subtype::MIF, &seq(PHONE_SEQ), 400, 64);

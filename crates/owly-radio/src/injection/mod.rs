@@ -96,6 +96,8 @@ pub struct Settings {
     pub tx_rate: Option<owly_awdl::TxRate>,
     /// Unicast as A-MSDUs, where the peer takes them.
     pub tx_amsdu: bool,
+    /// A MIF every 110 TU and no PSF.
+    pub mif_only: bool,
     pub hostapd: PathBuf,
     pub quirks: Quirks,
     pub run_dir: RunDir,
