@@ -12,6 +12,7 @@
 //! tx_amsdu = true          # send unicast as A-MSDUs where the peer takes them
 //! mif_only = true          # send a MIF every 110 TU and no PSF
 //! aw_guard = true          # no unicast in a slot's last AW unless the peer stays for the next
+//! tx_qos = true            # send single packets as QoS data
 //! ```
 //!
 //! `country` matters where the kernel's regulatory domain is the world's
@@ -46,6 +47,8 @@ pub struct Config {
     pub hostapd: Option<PathBuf>,
     #[serde(default)]
     pub tx_amsdu: bool,
+    #[serde(default)]
+    pub tx_qos: bool,
     #[serde(default)]
     pub aw_guard: bool,
     #[serde(default)]
@@ -99,6 +102,7 @@ impl Config {
             aggregation: self.aggregation,
             tx_rate,
             tx_amsdu: self.tx_amsdu,
+            tx_qos: self.tx_qos,
             aw_guard: self.aw_guard,
             mif_only: self.mif_only,
             hostapd: self.hostapd.unwrap_or_else(crate::injection::hostapd),

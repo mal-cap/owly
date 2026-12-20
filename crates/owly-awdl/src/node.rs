@@ -133,6 +133,9 @@ pub struct Config {
     /// end, as Google's AWDL implementation holds it. A frame sent late in
     /// the slot can still be in the air, or retried, once the peer leaves.
     pub aw_guard: bool,
+    /// Send a single packet as QoS data ([`frame::qos_data_frame`]), as
+    /// Google's AWDL implementation does, rather than as plain data.
+    pub qos_data: bool,
 }
 
 impl Config {
@@ -154,6 +157,7 @@ impl Config {
             unicast_groups: false,
             mif_only: false,
             aw_guard: false,
+            qos_data: false,
         }
     }
 }
@@ -865,7 +869,9 @@ impl Node {
             let seq = self.next_seq();
             let awdl_seq = self.awdl_seq;
             self.awdl_seq = self.awdl_seq.wrapping_add(batch.len() as u16);
-            let bytes = if batch.len() == 1 {
+            let bytes = if batch.len() == 1 && self.cfg.qos_data {
+                frame::qos_data_frame(self.cfg.addr, dst, seq, awdl_seq, &batch[0].packet.data)
+            } else if batch.len() == 1 {
                 frame::data_frame(self.cfg.addr, dst, seq, awdl_seq, &batch[0].packet.data)
             } else {
                 let packets: Vec<&[u8]> = batch.iter().map(|q| q.packet.data.as_slice()).collect();

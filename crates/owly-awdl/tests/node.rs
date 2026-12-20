@@ -386,6 +386,36 @@ fn aw_guard_holds_unicast_in_the_last_aw_of_a_slot_the_peer_then_leaves() {
     assert!(n.clock().next_slot_us(t) > last_aw);
 }
 
+// spec: AWDL-13
+#[test]
+fn qos_data_sends_a_single_packet_as_qos_data() {
+    for qos in [false, true] {
+        let radio = RadioConstraints {
+            channel: Channel(6),
+            presence: Presence::Share,
+        };
+        let mut cfg = Config::new(US, "owly", radio);
+        cfg.qos_data = qos;
+        let mut n = Node::new(cfg, START);
+        let mut t = meet(&mut n, &seq(PHONE_SEQ));
+        let p = Ipv6Packet::echo_request(US, PHONE, 1, 1, b"payload");
+        n.handle(Input::Outbound { now: t, packet: p })
+            .for_each(drop);
+        let mut sent = None;
+        for _ in 0..(32 * SLOT_US / 256) {
+            t = t.plus(256);
+            let a = tick(&mut n, t);
+            if let Some(f) = transmits(&a).into_iter().find(|f| f.to == PHONE) {
+                sent = Some(f.bytes.clone());
+                break;
+            }
+        }
+        let bytes = sent.expect("never sent");
+        assert_eq!(bytes[0], if qos { 0x88 } else { 0x08 });
+        assert!(bytes.ends_with(b"payload"));
+    }
+}
+
 // spec: AWDL-12, AWDL-16
 #[test]
 fn a_fixed_radio_sends_unicast_in_every_slot_its_peer_is_on_its_channel_without_acks() {

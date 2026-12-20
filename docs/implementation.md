@@ -13,6 +13,7 @@ Requirements here have IDs with the prefix `OWLY` and follow the spec's conventi
 - **AWDL values:** Owly announces AWDL version 3.4; HT capability info `0x11ce`, A-MPDU parameters `0x1b` and RX MCS mask `0xff` (one stream); and Data Path State flags `0x8f24`, with country code `X0\0`, its master channel in the social channel map, its AWDL address and 2 bytes of extended flags.
 - **Action frames:** a PSF every 110 TU and a MIF in the middle of every slot, as legacy sent them. With `mif_only` in `radio.toml`, a MIF every 110 TU and no PSF instead, as Google's AWDL implementation sends them.
 - **Unicast guard (AWDL-16):** unicast keeps the 3 TU guard clear at a shared slot's edges. With `aw_guard` in `radio.toml`, it also keeps out of the slot's last AW, unless the peer shares the next slot, as Google's AWDL implementation does.
+- **Data frames (AWDL-13):** a single packet goes as plain data, and several to one peer as an A-MSDU with `tx_amsdu`. With `tx_qos` in `radio.toml`, a single packet goes as QoS data, TID 0, with a 44 µs duration, as Google's AWDL implementation sends it.
 - **A-MSDU (AWDL-14):** at most 16 subframes are unpacked from a frame, and a frame with more is dropped.
 - **Identity (§7):** `owly-airdrop` doesn't implement Contacts Only. On Omarchy, omdrop-core does, with an identity extracted from the user's Mac by `seemoo-lab/airdrop-keychain-extractor`, since Linux has no way to get one of its own. `omdrop-plugin/docs/identity-contract.md` says how it's stored and presented.
 

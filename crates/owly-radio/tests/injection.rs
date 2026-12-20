@@ -455,6 +455,7 @@ impl Fx {
             aggregation: None,
             tx_rate: None,
             tx_amsdu: false,
+            tx_qos: false,
             aw_guard: false,
             mif_only: false,
             hostapd: self.dir.path().join("hostapd"),
