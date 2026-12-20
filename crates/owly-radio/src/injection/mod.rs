@@ -97,6 +97,12 @@ pub struct Settings {
     pub tx_rate: Option<owly_awdl::TxRate>,
     /// Unicast as A-MSDUs, where the peer takes them.
     pub tx_amsdu: bool,
+    /// Single packets as QoS data.
+    pub tx_qos: bool,
+    /// No unicast in a slot's last AW unless the peer shares the next slot.
+    pub aw_guard: bool,
+    /// A MIF every 110 TU and no PSF.
+    pub mif_only: bool,
     pub hostapd: PathBuf,
     pub quirks: Quirks,
     pub run_dir: RunDir,

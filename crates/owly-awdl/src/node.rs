@@ -18,7 +18,7 @@ use crate::frame::{self, Frame, Received};
 use crate::ip::Ipv6Packet;
 use crate::peer::{Peer, PeerInfo};
 use crate::rate::TxRate;
-use crate::sync::{Clock, MULTICAST_GUARD_US, SLOT_US, UNICAST_GUARD_US};
+use crate::sync::{AW_PERIOD_TU, Clock, MULTICAST_GUARD_US, SLOT_US, UNICAST_GUARD_US};
 use crate::tlv::{self, Advert, HtCapabilities, Own};
 use crate::{MacAddr, TU, Time};
 
@@ -124,6 +124,18 @@ pub struct Config {
     /// for radios whose firmware never sends group frames from an ad-hoc
     /// cell and resets when its queue stalls (Intel 8265).
     pub unicast_groups: bool,
+    /// Send a MIF every 110 TU and no PSF, instead of a PSF every 110 TU
+    /// and a MIF in the middle of every slot: 9 action frames a second
+    /// rather than 24, as Google's AWDL implementation sends them.
+    pub mif_only: bool,
+    /// Send no unicast in a slot's last AW unless the peer shares the next
+    /// slot too, instead of keeping only the 3 TU guard clear at the slot's
+    /// end, as Google's AWDL implementation holds it. A frame sent late in
+    /// the slot can still be in the air, or retried, once the peer leaves.
+    pub aw_guard: bool,
+    /// Send a single packet as QoS data ([`frame::qos_data_frame`]), as
+    /// Google's AWDL implementation does, rather than as plain data.
+    pub qos_data: bool,
 }
 
 impl Config {
@@ -143,6 +155,9 @@ impl Config {
             neighbour_echo: true,
             max_peers: MAX_PEERS,
             unicast_groups: false,
+            mif_only: false,
+            aw_guard: false,
+            qos_data: false,
         }
     }
 }
@@ -568,7 +583,7 @@ impl Node {
                 self.next_tick = self.next_tick.plus(TICK_US);
             }
         }
-        if now >= self.next_psf {
+        if !self.cfg.mif_only && now >= self.next_psf {
             let f = self.action_frame(now, frame::subtype::PSF);
             out.push(Action::Transmit { at: now, frame: f });
             let interval = PSF_INTERVAL_TU as u64 * TU;
@@ -577,10 +592,18 @@ impl Node {
             }
         }
         if now >= self.next_mif {
-            // In the middle of the slot.
             let f = self.action_frame(now, frame::subtype::MIF);
             out.push(Action::Transmit { at: now, frame: f });
-            self.next_mif = now.plus(self.clock.next_slot_us(now) + SLOT_US / 2);
+            if self.cfg.mif_only {
+                // In the PSF's place.
+                let interval = PSF_INTERVAL_TU as u64 * TU;
+                while self.next_mif <= now {
+                    self.next_mif = self.next_mif.plus(interval);
+                }
+            } else {
+                // In the middle of the slot.
+                self.next_mif = now.plus(self.clock.next_slot_us(now) + SLOT_US / 2);
+            }
         }
         if self.cfg.neighbour_echo && now >= self.next_echo {
             self.next_echo = now.plus(ECHO_US);
@@ -731,14 +754,20 @@ impl Node {
 
     /// AWDL-16: how long until unicast to `peer` may go, 0 for now: in a
     /// slot both are on the same channel, clear of the 3 TU guard at its
-    /// edges unless the neighbouring slot is shared too.
+    /// edges, or of its last AW with `aw_guard`, unless the neighbouring
+    /// slot is shared too.
     fn unicast_wait(&self, peer: &Peer, now: Time) -> u64 {
         let next = self.clock.next_slot_us(now);
         if !self.same_channel(peer, now) {
             return next;
         }
         let g = UNICAST_GUARD_US;
-        if next < g {
+        let at_end = if self.cfg.aw_guard {
+            next <= AW_PERIOD_TU as u64 * TU
+        } else {
+            next < g
+        };
+        if at_end {
             if self.same_channel(peer, now.plus(SLOT_US)) {
                 0
             } else {
@@ -840,7 +869,9 @@ impl Node {
             let seq = self.next_seq();
             let awdl_seq = self.awdl_seq;
             self.awdl_seq = self.awdl_seq.wrapping_add(batch.len() as u16);
-            let bytes = if batch.len() == 1 {
+            let bytes = if batch.len() == 1 && self.cfg.qos_data {
+                frame::qos_data_frame(self.cfg.addr, dst, seq, awdl_seq, &batch[0].packet.data)
+            } else if batch.len() == 1 {
                 frame::data_frame(self.cfg.addr, dst, seq, awdl_seq, &batch[0].packet.data)
             } else {
                 let packets: Vec<&[u8]> = batch.iter().map(|q| q.packet.data.as_slice()).collect();
@@ -864,7 +895,10 @@ impl Node {
 
     /// When to be called back.
     fn deadline(&self, now: Time) -> Time {
-        let mut t = self.next_tick.min(self.next_psf).min(self.next_mif);
+        let mut t = self.next_tick.min(self.next_mif);
+        if !self.cfg.mif_only {
+            t = t.min(self.next_psf);
+        }
         if self.cfg.neighbour_echo {
             t = t.min(self.next_echo);
         }

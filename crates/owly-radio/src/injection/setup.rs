@@ -339,6 +339,9 @@ impl Setup<'_> {
             awdl.no_ack = no_ack;
         }
         awdl.amsdu = self.settings.tx_amsdu;
+        awdl.qos_data = self.settings.tx_qos;
+        awdl.aw_guard = self.settings.aw_guard;
+        awdl.mif_only = self.settings.mif_only;
         awdl.unicast_groups = self.station.quirk.unicast_groups;
         Prepared {
             mode,

@@ -5,7 +5,7 @@
 use owly_awdl::channel::{Encoding, SLOTS};
 use owly_awdl::election::Election;
 use owly_awdl::frame::{self, subtype};
-use owly_awdl::sync::{SLOT_US, UNICAST_GUARD_US};
+use owly_awdl::sync::{AW_PERIOD_TU, SLOT_US, UNICAST_GUARD_US};
 use owly_awdl::tlv::{self, HtCapabilities, Own};
 use owly_awdl::{
     Action, Channel, Config, Input, Ipv6Packet, MacAddr, Node, Presence, RadioConstraints,
@@ -346,6 +346,76 @@ fn unicast_goes_only_in_shared_slots_clear_of_their_edges() {
     assert!(into >= UNICAST_GUARD_US, "{into} µs into the slot");
 }
 
+// spec: AWDL-16
+#[test]
+fn aw_guard_holds_unicast_in_the_last_aw_of_a_slot_the_peer_then_leaves() {
+    let radio = RadioConstraints {
+        channel: Channel(6),
+        presence: Presence::Share,
+    };
+    let mut cfg = Config::new(US, "owly", radio);
+    cfg.aw_guard = true;
+    let mut n = Node::new(cfg, START);
+    let phone = seq(PHONE_SEQ);
+    let mut t = meet(&mut n, &phone);
+    let last_aw = AW_PERIOD_TU as u64 * TU;
+    // Slot 8 is the only one both are on 6. Its last AW, but well clear of
+    // the 3 TU guard.
+    while !(n.clock().slot(t) == 8 && n.clock().next_slot_us(t) < last_aw - 4 * TU) {
+        t = t.plus(256);
+    }
+    assert!(n.clock().next_slot_us(t) > UNICAST_GUARD_US);
+    let p = Ipv6Packet::echo_request(US, PHONE, 1, 1, b"payload");
+    let a: Vec<Action> = n.handle(Input::Outbound { now: t, packet: p }).collect();
+    assert!(
+        !transmits(&a).iter().any(|f| f.to == PHONE),
+        "held in the last AW"
+    );
+    let mut sent = None;
+    for _ in 0..(32 * SLOT_US / 256) {
+        t = t.plus(256);
+        if transmits(&tick(&mut n, t)).iter().any(|f| f.to == PHONE) {
+            sent = Some(t);
+            break;
+        }
+    }
+    let t = sent.expect("never sent");
+    assert_eq!(n.clock().slot(t), 8, "the next period's slot 8");
+    let into = SLOT_US - n.clock().next_slot_us(t);
+    assert!(into >= UNICAST_GUARD_US, "{into} µs into the slot");
+    assert!(n.clock().next_slot_us(t) > last_aw);
+}
+
+// spec: AWDL-13
+#[test]
+fn qos_data_sends_a_single_packet_as_qos_data() {
+    for qos in [false, true] {
+        let radio = RadioConstraints {
+            channel: Channel(6),
+            presence: Presence::Share,
+        };
+        let mut cfg = Config::new(US, "owly", radio);
+        cfg.qos_data = qos;
+        let mut n = Node::new(cfg, START);
+        let mut t = meet(&mut n, &seq(PHONE_SEQ));
+        let p = Ipv6Packet::echo_request(US, PHONE, 1, 1, b"payload");
+        n.handle(Input::Outbound { now: t, packet: p })
+            .for_each(drop);
+        let mut sent = None;
+        for _ in 0..(32 * SLOT_US / 256) {
+            t = t.plus(256);
+            let a = tick(&mut n, t);
+            if let Some(f) = transmits(&a).into_iter().find(|f| f.to == PHONE) {
+                sent = Some(f.bytes.clone());
+                break;
+            }
+        }
+        let bytes = sent.expect("never sent");
+        assert_eq!(bytes[0], if qos { 0x88 } else { 0x08 });
+        assert!(bytes.ends_with(b"payload"));
+    }
+}
+
 // spec: AWDL-12, AWDL-16
 #[test]
 fn a_fixed_radio_sends_unicast_in_every_slot_its_peer_is_on_its_channel_without_acks() {
@@ -480,6 +550,36 @@ fn psfs_every_110_tu_and_a_mif_every_slot() {
             .windows(2)
             .all(|w| w[1].since(w[0]).abs_diff(SLOT_US) < 2 * TU)
     );
+}
+
+#[test]
+fn mif_only_sends_a_mif_every_110_tu_and_no_psf() {
+    let radio = RadioConstraints {
+        channel: Channel(6),
+        presence: Presence::Fixed,
+    };
+    let mut cfg = Config::new(US, "owly", radio);
+    cfg.mif_only = true;
+    let mut n = Node::new(cfg, START);
+    let mut t = START;
+    let mut mif = Vec::new();
+    while t < START.plus(1_000_000) {
+        let a: Vec<Action> = n.handle(Input::Timer(t)).collect();
+        for f in transmits(&a) {
+            if let Ok(frame::Received::Action { subtype, .. }) = frame::parse(&f.bytes) {
+                assert_eq!(subtype, subtype::MIF);
+                mif.push(t);
+            }
+        }
+        let Some(Action::ArmTimer(next)) = a.last() else {
+            panic!("no timer")
+        };
+        assert!(*next > t);
+        t = *next;
+    }
+    assert_eq!(mif.first(), Some(&START));
+    assert!(mif.windows(2).all(|w| w[1].since(w[0]) == 110 * TU));
+    assert_eq!(mif.len(), 9);
 }
 
 #[test]

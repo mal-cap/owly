@@ -315,6 +315,23 @@ pub fn data_frame(src: MacAddr, dst: MacAddr, seq: u16, awdl_seq: u16, packet: &
     out
 }
 
+/// AWDL-13 as QoS data: one IPv6 packet, TID 0 with normal ACK, and a
+/// 44 µs duration, as Google's AWDL implementation sends a packet.
+pub fn qos_data_frame(
+    src: MacAddr,
+    dst: MacAddr,
+    seq: u16,
+    awdl_seq: u16,
+    packet: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER_LEN + 2 + DATA_HEADER_LEN + packet.len());
+    put_header(&mut out, fc::QOS_DATA, dst, src, seq);
+    out[2..4].copy_from_slice(&44u16.to_le_bytes());
+    out.le16(0); // QoS control: TID 0, normal ACK
+    put_msdu(&mut out, awdl_seq, packet);
+    out
+}
+
 /// The bytes one packet adds to an A-MSDU, less the up to 3 bytes of
 /// padding that may come before it.
 pub fn amsdu_subframe_len(packet_len: usize) -> usize {
@@ -421,6 +438,29 @@ mod tests {
                 payload: &packet
             }]
         );
+    }
+
+    // spec: AWDL-13
+    #[test]
+    fn a_qos_data_frame_differs_only_in_its_header() {
+        let packet = [0x60, 0, 0, 0, 0, 0, 0x3b, 0x40];
+        let frame = qos_data_frame(A, B, 0x123, 7, &packet);
+        let plain = data_frame(A, B, 0x123, 7, &packet);
+        assert_eq!(&frame[..4], &[0x88, 0x00, 44, 0x00], "QoS data, 44 µs");
+        assert_eq!(&frame[4..HEADER_LEN], &plain[4..HEADER_LEN]);
+        assert_eq!(&frame[HEADER_LEN..HEADER_LEN + 2], &[0, 0], "TID 0, ACK");
+        assert_eq!(&frame[HEADER_LEN + 2..], &plain[HEADER_LEN..]);
+        let Received::Data {
+            header,
+            amsdu,
+            body,
+        } = parse(&frame).unwrap()
+        else {
+            panic!("not data");
+        };
+        assert!(!amsdu);
+        let m = msdus(&header, amsdu, body).unwrap();
+        assert_eq!((m.len(), m[0].dst, m[0].payload), (1, B, &packet[..]));
     }
 
     // spec: AWDL-3

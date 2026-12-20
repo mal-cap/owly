@@ -199,6 +199,9 @@ aggregation = true       # overrides the driver's rx_ampdu: accept the phone's B
 tx_rate = "mcs7"         # overrides the driver's tx_rate: the data frame rate
 hostapd = "/usr/sbin/hostapd" # for a hidden AP, on cards with no ad-hoc mode; else found on PATH
 tx_amsdu = true          # send unicast as A-MSDUs where the peer takes them
+mif_only = true          # send a MIF every 110 TU and no PSF
+aw_guard = true          # no unicast in a slot's last AW unless the peer stays for the next
+tx_qos = true            # send single packets as QoS data
 ```
 
 What Owly does on each Wi-Fi driver comes from [`crates/owly-radio/drivers.toml`](crates/owly-radio/drivers.toml). `/etc/owly/drivers.toml`, in the same format, is read over it, so you can try settings for a new card without rebuilding.
