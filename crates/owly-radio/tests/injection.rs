@@ -455,6 +455,7 @@ impl Fx {
             aggregation: None,
             tx_rate: None,
             tx_amsdu: false,
+            aw_guard: false,
             mif_only: false,
             hostapd: self.dir.path().join("hostapd"),
             quirks: Quirks::load(Path::new("/nonexistent")).unwrap(),

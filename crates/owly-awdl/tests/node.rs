@@ -5,7 +5,7 @@
 use owly_awdl::channel::{Encoding, SLOTS};
 use owly_awdl::election::Election;
 use owly_awdl::frame::{self, subtype};
-use owly_awdl::sync::{SLOT_US, UNICAST_GUARD_US};
+use owly_awdl::sync::{AW_PERIOD_TU, SLOT_US, UNICAST_GUARD_US};
 use owly_awdl::tlv::{self, HtCapabilities, Own};
 use owly_awdl::{
     Action, Channel, Config, Input, Ipv6Packet, MacAddr, Node, Presence, RadioConstraints,
@@ -344,6 +344,46 @@ fn unicast_goes_only_in_shared_slots_clear_of_their_edges() {
     assert_eq!(c.slot(t), 8, "slot 8 is the one both are on 6");
     let into = SLOT_US - c.next_slot_us(t);
     assert!(into >= UNICAST_GUARD_US, "{into} µs into the slot");
+}
+
+// spec: AWDL-16
+#[test]
+fn aw_guard_holds_unicast_in_the_last_aw_of_a_slot_the_peer_then_leaves() {
+    let radio = RadioConstraints {
+        channel: Channel(6),
+        presence: Presence::Share,
+    };
+    let mut cfg = Config::new(US, "owly", radio);
+    cfg.aw_guard = true;
+    let mut n = Node::new(cfg, START);
+    let phone = seq(PHONE_SEQ);
+    let mut t = meet(&mut n, &phone);
+    let last_aw = AW_PERIOD_TU as u64 * TU;
+    // Slot 8 is the only one both are on 6. Its last AW, but well clear of
+    // the 3 TU guard.
+    while !(n.clock().slot(t) == 8 && n.clock().next_slot_us(t) < last_aw - 4 * TU) {
+        t = t.plus(256);
+    }
+    assert!(n.clock().next_slot_us(t) > UNICAST_GUARD_US);
+    let p = Ipv6Packet::echo_request(US, PHONE, 1, 1, b"payload");
+    let a: Vec<Action> = n.handle(Input::Outbound { now: t, packet: p }).collect();
+    assert!(
+        !transmits(&a).iter().any(|f| f.to == PHONE),
+        "held in the last AW"
+    );
+    let mut sent = None;
+    for _ in 0..(32 * SLOT_US / 256) {
+        t = t.plus(256);
+        if transmits(&tick(&mut n, t)).iter().any(|f| f.to == PHONE) {
+            sent = Some(t);
+            break;
+        }
+    }
+    let t = sent.expect("never sent");
+    assert_eq!(n.clock().slot(t), 8, "the next period's slot 8");
+    let into = SLOT_US - n.clock().next_slot_us(t);
+    assert!(into >= UNICAST_GUARD_US, "{into} µs into the slot");
+    assert!(n.clock().next_slot_us(t) > last_aw);
 }
 
 // spec: AWDL-12, AWDL-16

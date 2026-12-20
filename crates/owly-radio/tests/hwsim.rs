@@ -210,6 +210,7 @@ fn settings(station: &str, mode: &str, run: &Path) -> Settings {
         aggregation: None,
         tx_rate: None,
         tx_amsdu: false,
+        aw_guard: false,
         mif_only: false,
         hostapd: PathBuf::from("/usr/bin/hostapd"),
         quirks,

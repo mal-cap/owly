@@ -11,6 +11,7 @@
 //! hostapd = "/usr/sbin/hostapd" # for a hidden AP, on cards with no ad-hoc mode; else found on PATH
 //! tx_amsdu = true          # send unicast as A-MSDUs where the peer takes them
 //! mif_only = true          # send a MIF every 110 TU and no PSF
+//! aw_guard = true          # no unicast in a slot's last AW unless the peer stays for the next
 //! ```
 //!
 //! `country` matters where the kernel's regulatory domain is the world's
@@ -45,6 +46,8 @@ pub struct Config {
     pub hostapd: Option<PathBuf>,
     #[serde(default)]
     pub tx_amsdu: bool,
+    #[serde(default)]
+    pub aw_guard: bool,
     #[serde(default)]
     pub mif_only: bool,
 }
@@ -96,6 +99,7 @@ impl Config {
             aggregation: self.aggregation,
             tx_rate,
             tx_amsdu: self.tx_amsdu,
+            aw_guard: self.aw_guard,
             mif_only: self.mif_only,
             hostapd: self.hostapd.unwrap_or_else(crate::injection::hostapd),
             quirks: Quirks::load(Path::new(quirks::OVERRIDES))?,
