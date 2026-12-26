@@ -696,3 +696,41 @@ fn a_neighbour_echo_never_takes_the_place_of_the_hosts_packets() {
     assert_eq!(n.stats().dropped_queue_full, 0);
     assert_eq!(n.backlog(), owly_awdl::UNICAST_QUEUE);
 }
+
+// spec: AWDL-14
+#[test]
+fn an_amsdu_with_space_left_waits_while_the_radio_is_busy() {
+    let radio = RadioConstraints {
+        channel: Channel(149),
+        presence: Presence::Fixed,
+    };
+    let mut cfg = Config::new(US, "owly", radio);
+    cfg.amsdu = true;
+    cfg.tx_queue = Some(40_000);
+    cfg.max_frame = 8_000;
+    let mut n = Node::new(cfg, START);
+    let mut t = meet(&mut n, &seq([149; SLOTS]));
+    while n.clock().next_slot_us(t) < SLOT_US / 2 {
+        t = t.plus(256);
+    }
+    let send = |n: &mut Node, seq| {
+        let packet = Ipv6Packet::echo_request(US, PHONE, 1, seq, &[0; 1300]);
+        let a: Vec<Action> = n.handle(Input::Outbound { now: t, packet }).collect();
+        transmits(&a).iter().filter(|f| f.to == PHONE).count()
+    };
+    // Little waits in the radio: at once, alone.
+    n.set_queued(10_000);
+    assert_eq!(send(&mut n, 0), 1);
+    // Enough does: only as a full frame, the phone taking 3,839 bytes.
+    n.set_queued(30_000);
+    assert_eq!(send(&mut n, 1), 0);
+    assert_eq!(send(&mut n, 2), 1);
+    assert_eq!(n.stats().tx_amsdu, 1);
+    assert_eq!(n.backlog(), 0);
+    // What's left goes once the radio has little to do, in order.
+    assert_eq!(send(&mut n, 3), 0);
+    n.set_queued(0);
+    let a = tick(&mut n, t.plus(500));
+    assert_eq!(transmits(&a).iter().filter(|f| f.to == PHONE).count(), 1);
+    assert_eq!(n.backlog(), 0);
+}

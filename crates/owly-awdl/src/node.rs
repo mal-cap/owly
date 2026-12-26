@@ -113,7 +113,8 @@ pub struct Config {
     pub amsdu: bool,
     /// Hand the radio unicast only while fewer bytes than this wait in its
     /// queue, where the [`Air`](crate::driver::Air) can tell. Packets then
-    /// wait here, where they fill A-MSDUs and miss no slot's end.
+    /// wait here, where they fill A-MSDUs and miss no slot's end. With more
+    /// than half of it waiting, an A-MSDU goes only once it's full.
     pub tx_queue: Option<usize>,
     /// The largest frame the radio takes, MAC header included.
     pub max_frame: usize,
@@ -258,6 +259,10 @@ pub struct Node {
     resume: Option<Time>,
     /// Bytes of unicast the radio's queue has room for.
     room: usize,
+    /// Bytes waiting in the radio's queue, as far as known.
+    queued: usize,
+    /// Packets wait for more to fill an A-MSDU with.
+    filling: bool,
     /// The sync master and its channel, while its sequence has no slot on
     /// ours (a shared radio).
     no_overlap: Option<(MacAddr, u8)>,
@@ -285,6 +290,8 @@ impl Node {
             echo_seq: 0,
             resume: None,
             room: usize::MAX,
+            queued: 0,
+            filling: false,
             no_overlap: None,
             stats: Stats::default(),
         }
@@ -360,6 +367,7 @@ impl Node {
 
     /// How many bytes wait in the radio's queue, for [`Config::tx_queue`].
     pub fn set_queued(&mut self, bytes: usize) {
+        self.queued = bytes;
         self.room = self
             .cfg
             .tx_queue
@@ -647,10 +655,11 @@ impl Node {
             }
         }
         self.resume = None;
+        self.filling = false;
         let mut sent = 0;
         self.send_multicast(now, &mut sent, out);
         self.send_unicast(now, &mut sent, out);
-        if sent >= BURST || (self.room == 0 && !self.unicast.is_empty()) {
+        if sent >= BURST || self.filling || (self.room == 0 && !self.unicast.is_empty()) {
             self.resume = Some(now.plus(BURST_PAUSE_US));
         }
     }
@@ -877,16 +886,28 @@ impl Node {
                     .min(self.cfg.max_frame.saturating_sub(frame::HEADER_LEN + 2));
                 let mut len = frame::amsdu_subframe_len(batch[0].packet.data.len());
                 let mut rest = VecDeque::new();
+                let mut full = false;
                 while let Some(next) = items.pop_front() {
                     let add = frame::amsdu_subframe_len(next.packet.data.len()) + 3;
                     if next.packet.dst == dst && batch.len() < AMSDU_PACKETS && len + add <= limit {
                         len += add;
                         batch.push(next);
                     } else {
+                        full |= next.packet.dst == dst;
                         rest.push_back(next);
                     }
                 }
                 items = rest;
+                // One that could take more waits while the radio is busy
+                // with enough others: a frame costs airtime of its own,
+                // whatever it carries.
+                full |= batch.len() == AMSDU_PACKETS || len + len / batch.len() > limit;
+                if !full && self.cfg.tx_queue.is_some_and(|most| self.queued > most / 2) {
+                    self.filling = true;
+                    blocked.push(dst);
+                    waiting.extend(batch);
+                    continue;
+                }
             }
             let seq = self.next_seq();
             let awdl_seq = self.awdl_seq;
@@ -902,6 +923,7 @@ impl Node {
             };
             self.stats.tx_unicast += batch.len() as u64;
             self.room = self.room.saturating_sub(bytes.len() + QUEUED_OVERHEAD);
+            self.queued = self.queued.saturating_add(bytes.len() + QUEUED_OVERHEAD);
             *sent += 1;
             out.push(Action::Transmit {
                 at: now,
