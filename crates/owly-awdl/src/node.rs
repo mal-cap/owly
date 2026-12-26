@@ -640,7 +640,10 @@ impl Node {
                     self.echo_seq,
                     ECHO_PAYLOAD,
                 );
-                self.enqueue(now, p, out);
+                // Not in the place of the host's oldest packet.
+                if self.unicast.len() < UNICAST_QUEUE {
+                    self.enqueue(now, p, out);
+                }
             }
         }
         self.resume = None;

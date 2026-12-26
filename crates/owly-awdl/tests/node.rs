@@ -678,3 +678,21 @@ fn unicast_waits_for_room_in_the_radios_queue_and_then_goes_as_one_amsdu() {
     assert_eq!(n.stats().tx_amsdu, 1);
     assert_eq!(n.backlog(), 0);
 }
+
+// spec: AWDL-16
+#[test]
+fn a_neighbour_echo_never_takes_the_place_of_the_hosts_packets() {
+    let mut n = node(149, Presence::Fixed);
+    // Never on our channel, so everything waits.
+    meet(&mut n, &seq([44; SLOTS]));
+    let t = START.plus(2_900_000);
+    for i in 0..owly_awdl::UNICAST_QUEUE as u16 {
+        let packet = Ipv6Packet::echo_request(US, PHONE, 1, i, b"payload");
+        n.handle(Input::Outbound { now: t, packet }).for_each(drop);
+    }
+    assert_eq!(n.backlog(), owly_awdl::UNICAST_QUEUE);
+    // The next echo is due 3 s after the start.
+    tick(&mut n, START.plus(3_100_000));
+    assert_eq!(n.stats().dropped_queue_full, 0);
+    assert_eq!(n.backlog(), owly_awdl::UNICAST_QUEUE);
+}
