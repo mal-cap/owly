@@ -434,7 +434,7 @@ impl<A: Air, N: Netif> Driver<A, N> {
         let s = self.node.stats();
         let l = &self.lateness;
         tracing::info!(
-            "STATS tx_action {} tx_unicast {} tx_multicast {} tx_amsdu {} | radio full {} gave up {} | rx_action {} rx_data {} rx_malformed {} delivered {} | dropped no_peer {} queue {} expired {} | syn held {} released {} | no_overlap {} | timer late avg {} µs max {} µs",
+            "STATS tx_action {} tx_unicast {} tx_multicast {} tx_amsdu {} | radio full {} gave up {} | rx_action {} rx_data {} rx_malformed {} delivered {} reordered {} | dropped no_peer {} queue {} expired {} | syn held {} released {} | no_overlap {} | timer late avg {} µs max {} µs",
             s.tx_action,
             s.tx_unicast,
             s.tx_multicast,
@@ -445,6 +445,7 @@ impl<A: Air, N: Netif> Driver<A, N> {
             s.rx_data,
             s.rx_malformed,
             s.delivered,
+            s.rx_reordered,
             s.dropped_no_peer,
             s.dropped_queue_full,
             s.dropped_expired,

@@ -76,6 +76,7 @@ impl Filter {
                 header,
                 amsdu,
                 body,
+                ..
             } if self.kept(header.src) => {
                 let msdus = frame::msdus(&header, amsdu, body).ok()?;
                 for m in msdus {

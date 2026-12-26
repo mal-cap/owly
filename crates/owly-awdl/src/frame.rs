@@ -112,10 +112,14 @@ pub enum Received<'a> {
         token: u8,
         params: u16,
         timeout: u16,
+        /// The sequence number the session starts with.
+        start: u16,
     },
     /// An AWDL data frame: one MSDU, or an A-MSDU.
     Data {
         header: Header,
+        /// The traffic identifier, in QoS data.
+        tid: Option<u8>,
         amsdu: bool,
         body: &'a [u8],
     },
@@ -164,12 +168,14 @@ pub fn parse(bytes: &[u8]) -> Result<Received<'_>, Error> {
                 let qos = Bytes(body).le16(0)?;
                 Ok(Received::Data {
                     header,
+                    tid: Some((qos & 0x000f) as u8),
                     amsdu: qos & 0x0080 != 0,
                     body: &body[2..],
                 })
             } else {
                 Ok(Received::Data {
                     header,
+                    tid: None,
                     amsdu: false,
                     body,
                 })
@@ -190,6 +196,7 @@ fn action(header: Header, body: &[u8]) -> Result<Received<'_>, Error> {
             token: b.u8(2)?,
             params: b.le16(3)?,
             timeout: b.le16(5)?,
+            start: b.le16(7)? >> 4,
         });
     }
     if body.len() < ACTION_HEADER_LEN
@@ -364,6 +371,19 @@ pub fn amsdu_frame(
     out
 }
 
+/// The traffic identifier an ADDBA request's parameters name.
+pub fn addba_tid(requested: u16) -> u8 {
+    ((requested >> 2) & 0xf) as u8
+}
+
+/// The window a request for this one is answered with: 64 at most.
+pub fn addba_window(requested: u16) -> u16 {
+    match (requested >> 6) & 0x3ff {
+        0 => 64,
+        n => n.min(64),
+    }
+}
+
 /// AWDL-15: an ADDBA response accepting a request, as legacy patch
 /// `owl-10` answers it: immediate Block Ack, the requested TID, no A-MSDU
 /// inside A-MPDUs, a window of at most 64.
@@ -375,10 +395,7 @@ pub fn addba_response(
     requested: u16,
     timeout: u16,
 ) -> Vec<u8> {
-    let mut window = (requested >> 6) & 0x3ff;
-    if window == 0 || window > 64 {
-        window = 64;
-    }
+    let window = addba_window(requested);
     let params = (requested & 0x003c) | 0x0002 | (window << 6);
     let mut out = Vec::with_capacity(HEADER_LEN + 9);
     put_header(&mut out, fc::ACTION, dst, src, seq);
@@ -420,6 +437,7 @@ mod tests {
             header,
             amsdu,
             body,
+            ..
         } = parse(&frame).unwrap()
         else {
             panic!("not data");
@@ -454,6 +472,7 @@ mod tests {
             header,
             amsdu,
             body,
+            ..
         } = parse(&frame).unwrap()
         else {
             panic!("not data");
@@ -507,6 +526,7 @@ mod tests {
             header,
             amsdu,
             body,
+            ..
         } = parse(&frame).unwrap()
         else {
             panic!("not data");
@@ -523,6 +543,7 @@ mod tests {
             header,
             amsdu,
             body,
+            ..
         } = parse(&frame).unwrap()
         else {
             panic!("not data");
@@ -533,6 +554,7 @@ mod tests {
             header,
             amsdu,
             body,
+            ..
         } = parse(&ok).unwrap()
         else {
             panic!("not data");
@@ -548,6 +570,7 @@ mod tests {
             header,
             amsdu,
             body,
+            ..
         } = parse(&short).unwrap()
         else {
             panic!("not data");
@@ -603,6 +626,7 @@ mod tests {
             token,
             params,
             timeout,
+            ..
         } = parse(&req).unwrap()
         else {
             panic!("not ADDBA");

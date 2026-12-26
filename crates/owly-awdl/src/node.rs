@@ -18,6 +18,7 @@ use crate::frame::{self, Frame, Received};
 use crate::ip::Ipv6Packet;
 use crate::peer::{Peer, PeerInfo};
 use crate::rate::TxRate;
+use crate::reorder::Reorder;
 use crate::sync::{AW_PERIOD_TU, Clock, MULTICAST_GUARD_US, SLOT_US, UNICAST_GUARD_US};
 use crate::tlv::{self, Advert, HtCapabilities, Own};
 use crate::{MacAddr, TU, Time};
@@ -179,6 +180,8 @@ pub struct Stats {
     pub tx_multicast: u64,
     pub tx_amsdu: u64,
     pub delivered: u64,
+    /// Frames of a Block Ack session that waited for an earlier one.
+    pub rx_reordered: u64,
     pub dropped_no_peer: u64,
     pub dropped_queue_full: u64,
     pub dropped_expired: u64,
@@ -228,6 +231,8 @@ const BURST: usize = 64;
 const BURST_PAUSE_US: u64 = 500;
 /// What a queued frame takes beyond its bytes, about.
 const QUEUED_OVERHEAD: usize = 1024;
+/// Block Ack sessions kept in order at most. A phone opens one or two.
+const SESSIONS: usize = 16;
 /// The most packets in one A-MSDU.
 const AMSDU_PACKETS: usize = 8;
 /// What a peer that announces no HT capabilities is assumed to take.
@@ -236,6 +241,14 @@ const AMSDU_DEFAULT_MAX: usize = 3839;
 struct Queued {
     packet: Ipv6Packet,
     at: Time,
+}
+
+/// A Block Ack session a peer opened towards us.
+struct Session {
+    token: u8,
+    start: u16,
+    /// The packets of each frame.
+    frames: Reorder<Vec<Ipv6Packet>>,
 }
 
 /// An AWDL node.
@@ -248,6 +261,8 @@ pub struct Node {
     unicast: VecDeque<Queued>,
     multicast: VecDeque<Queued>,
     held: VecDeque<Queued>,
+    /// By peer and traffic identifier.
+    sessions: BTreeMap<(MacAddr, u8), Session>,
     seq: u16,
     awdl_seq: u16,
     echo_seq: u16,
@@ -285,6 +300,7 @@ impl Node {
             unicast: VecDeque::new(),
             multicast: VecDeque::new(),
             held: VecDeque::new(),
+            sessions: BTreeMap::new(),
             seq: 0,
             awdl_seq: 0,
             echo_seq: 0,
@@ -418,10 +434,12 @@ impl Node {
                 token,
                 params,
                 timeout,
+                start,
             } if self.cfg.accept_addba
                 && header.dst == self.cfg.addr
                 && self.peers.contains_key(&header.src) =>
             {
+                self.open_session(now, header.src, token, params, start, out);
                 let seq = self.next_seq();
                 let bytes =
                     frame::addba_response(self.cfg.addr, header.src, seq, token, params, timeout);
@@ -437,9 +455,10 @@ impl Node {
             }
             Received::Data {
                 header,
+                tid,
                 amsdu,
                 body,
-            } if header.src != self.cfg.addr => self.rx_data(now, &header, amsdu, body, out),
+            } if header.src != self.cfg.addr => self.rx_data(now, &header, tid, amsdu, body, out),
             _ => {}
         }
     }
@@ -499,6 +518,7 @@ impl Node {
         &mut self,
         now: Time,
         header: &frame::Header,
+        tid: Option<u8>,
         amsdu: bool,
         body: &[u8],
         out: &mut Vec<Action>,
@@ -512,28 +532,52 @@ impl Node {
         };
         self.stats.rx_data += 1;
         let src = header.src;
-        let peer = self.peers.get_mut(&src);
-        let (known, valid) = match peer {
-            Some(p) => {
-                // Data proves a peer is still there: an iPhone deep in a
-                // transfer can go seconds between the action frames we hear
-                // (patch `owl-07`).
-                p.last_seen = now;
-                (true, p.valid)
-            }
-            None => (false, false),
-        };
-        for m in msdus {
-            // NET-3: IPv6 only. And never another node's unicast, which a
-            // monitor hears too.
-            if m.ethertype != 0x86dd || !(m.dst == self.cfg.addr || m.dst.is_multicast()) {
-                continue;
-            }
-            let packet = Ipv6Packet {
+        if let Some(p) = self.peers.get_mut(&src) {
+            // Data proves a peer is still there: an iPhone deep in a
+            // transfer can go seconds between the action frames we hear
+            // (patch `owl-07`).
+            p.last_seen = now;
+        }
+        // NET-3: IPv6 only. And never another node's unicast, which a
+        // monitor hears too.
+        let us = self.cfg.addr;
+        let packets: Vec<Ipv6Packet> = msdus
+            .into_iter()
+            .filter(|m| m.ethertype == 0x86dd && (m.dst == us || m.dst.is_multicast()))
+            .map(|m| Ipv6Packet {
                 dst: m.dst,
                 src: m.src,
                 data: m.payload.to_vec(),
-            };
+            })
+            .collect();
+        let session = tid
+            .filter(|_| header.dst == us)
+            .and_then(|tid| self.sessions.get_mut(&(src, tid)));
+        let Some(session) = session else {
+            self.hand_on(now, src, packets, out);
+            return;
+        };
+        let mut ready = Vec::new();
+        if session.frames.insert(now, header.seq, packets, &mut ready) {
+            self.stats.rx_reordered += 1;
+        }
+        for packets in ready {
+            self.hand_on(now, src, packets, out);
+        }
+    }
+
+    /// Gives a frame's packets to the host, or holds a SYN that comes too
+    /// early.
+    fn hand_on(
+        &mut self,
+        now: Time,
+        src: MacAddr,
+        packets: Vec<Ipv6Packet>,
+        out: &mut Vec<Action>,
+    ) {
+        let peer = self.peers.get(&src);
+        let (known, valid) = (peer.is_some(), peer.is_some_and(|p| p.valid));
+        for packet in packets {
             if valid {
                 if packet.dst == self.cfg.addr && packet.is_echo_reply(ECHO_ID) {
                     continue;
@@ -550,6 +594,51 @@ impl Node {
                 self.stats.delivered += 1;
                 out.push(Action::Deliver(packet));
             }
+        }
+    }
+
+    /// Starts to keep the frames of a peer's Block Ack session in order
+    /// (AWDL-15).
+    fn open_session(
+        &mut self,
+        now: Time,
+        src: MacAddr,
+        token: u8,
+        params: u16,
+        start: u16,
+        out: &mut Vec<Action>,
+    ) {
+        let key = (src, frame::addba_tid(params));
+        match self.sessions.get(&key) {
+            // The request sent again, as our answer got lost.
+            Some(s) if (s.token, s.start) == (token, start) => return,
+            None if self.sessions.len() >= SESSIONS => return,
+            _ => {}
+        }
+        let session = Session {
+            token,
+            start,
+            frames: Reorder::new(start, frame::addba_window(params)),
+        };
+        if let Some(old) = self.sessions.insert(key, session) {
+            let mut ready = Vec::new();
+            old.frames.flush(&mut ready);
+            for packets in ready {
+                self.hand_on(now, src, packets, out);
+            }
+        }
+    }
+
+    /// Hands on the frames that have waited too long for a missing one.
+    fn expire_sessions(&mut self, now: Time, out: &mut Vec<Action>) {
+        let mut ready = Vec::new();
+        for ((src, _), s) in &mut self.sessions {
+            let mut frames = Vec::new();
+            s.frames.expire(now, &mut frames);
+            ready.extend(frames.into_iter().map(|f| (*src, f)));
+        }
+        for (src, packets) in ready {
+            self.hand_on(now, src, packets, out);
         }
     }
 
@@ -603,6 +692,7 @@ impl Node {
     }
 
     fn service(&mut self, now: Time, out: &mut Vec<Action>) {
+        self.expire_sessions(now, out);
         if now >= self.next_tick {
             self.tick(now, out);
             while self.next_tick <= now {
@@ -697,6 +787,7 @@ impl Node {
         let peers = &self.peers;
         self.unicast.retain(|q| peers.contains_key(&q.packet.dst));
         self.stats.dropped_no_peer += (before - self.unicast.len()) as u64;
+        self.sessions.retain(|(mac, _), _| peers.contains_key(mac));
         let expired = |q: &Queued, limit: u64| now.since(q.at) >= limit;
         let before = self.unicast.len() + self.multicast.len();
         self.unicast.retain(|q| !expired(q, PACKET_EXPIRY_US));
@@ -952,6 +1043,9 @@ impl Node {
         }
         if !self.multicast.is_empty() {
             t = t.min(now.plus(self.multicast_wait(now).max(1)));
+        }
+        for s in self.sessions.values() {
+            t = t.min(s.frames.deadline().unwrap_or(t));
         }
         let mut seen: Vec<MacAddr> = Vec::new();
         for q in &self.unicast {

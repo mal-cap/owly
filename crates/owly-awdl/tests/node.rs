@@ -117,6 +117,16 @@ fn data_from_phone(p: &Ipv6Packet) -> Vec<u8> {
     frame::data_frame(PHONE, p.dst, 9, 9, &p.data)
 }
 
+fn delivered(actions: &[Action]) -> Vec<Ipv6Packet> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Deliver(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn transmits(actions: &[Action]) -> Vec<&frame::Frame> {
     actions
         .iter()
@@ -644,6 +654,55 @@ fn block_ack_sessions_are_accepted_only_when_asked_to() {
             .any(|f| f.to == PHONE && f.bytes[24] == 3 && f.bytes[25] == 1);
         assert_eq!(answered, accept);
     }
+}
+
+// spec: AWDL-15
+#[test]
+fn frames_of_a_block_ack_session_are_delivered_in_order() {
+    let mut cfg = node(6, Presence::Fixed).config().clone();
+    cfg.accept_addba = true;
+    let mut n = Node::new(cfg, START);
+    let t = meet(&mut n, &seq(PHONE_SEQ));
+    let mut req = Vec::new();
+    frame::put_header(&mut req, frame::fc::ACTION, US, PHONE, 3);
+    // Dialog 9, TID 0, window 64, timeout 0, first sequence number 4095.
+    req.extend_from_slice(&[3, 0, 9, 0x02, 0x10, 0, 0, 0xf0, 0xff]);
+    feed(&mut n, t, &req);
+    let data = |seq: u16| {
+        let packet = Ipv6Packet::echo_request(PHONE, US, 1, seq, b"payload");
+        frame::qos_data_frame(PHONE, US, seq, seq, &packet.data)
+    };
+    let got = |n: &mut Node, t: Time, seqs: &[u16]| -> Vec<u16> {
+        let mut out = Vec::new();
+        for s in seqs {
+            out.extend(delivered(&feed(n, t, &data(*s))));
+        }
+        out.iter()
+            .map(|p| u16::from_be_bytes([p.data[46], p.data[47]]))
+            .collect()
+    };
+    // 0 got lost, and comes again after 1 and 2.
+    assert_eq!(got(&mut n, t, &[4095, 1, 2, 0]), [4095, 0, 1, 2]);
+    assert_eq!(n.stats().rx_reordered, 2);
+    // 3 never comes. What's behind it goes on when the timer says so.
+    let a = feed(&mut n, t, &data(4));
+    assert!(delivered(&a).is_empty());
+    let due = a
+        .iter()
+        .find_map(|a| match a {
+            Action::ArmTimer(at) => Some(*at),
+            _ => None,
+        })
+        .unwrap();
+    assert!(due <= t.plus(50_000));
+    assert_eq!(delivered(&tick(&mut n, t.plus(50_000))).len(), 1);
+    // The request sent again changes nothing, another one starts over.
+    feed(&mut n, t.plus(50_000), &req);
+    assert_eq!(got(&mut n, t.plus(50_000), &[5]), [5]);
+    req[26] = 10;
+    req[31..33].copy_from_slice(&(100u16 << 4).to_le_bytes());
+    feed(&mut n, t.plus(50_000), &req);
+    assert_eq!(got(&mut n, t.plus(50_000), &[101, 100]), [100, 101]);
 }
 
 // spec: AWDL-14
