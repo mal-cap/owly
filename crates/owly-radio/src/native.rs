@@ -147,6 +147,15 @@ impl Air for Monitor {
             }
         }
     }
+
+    fn queued(&self) -> usize {
+        let mut bytes: nix::libc::c_int = 0;
+        #[allow(unsafe_code)]
+        // SAFETY: SIOCOUTQ writes one int, which lives through the call.
+        let r =
+            unsafe { nix::libc::ioctl(self.fd.as_raw_fd(), nix::libc::TIOCOUTQ, &raw mut bytes) };
+        if r < 0 { 0 } else { bytes.max(0) as usize }
+    }
 }
 
 /// `awdl0`.

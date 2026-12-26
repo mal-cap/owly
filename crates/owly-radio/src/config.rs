@@ -47,6 +47,7 @@ pub struct Config {
     pub hostapd: Option<PathBuf>,
     #[serde(default)]
     pub tx_amsdu: bool,
+    pub tx_queue: Option<usize>,
     #[serde(default)]
     pub tx_qos: bool,
     #[serde(default)]
@@ -102,6 +103,7 @@ impl Config {
             aggregation: self.aggregation,
             tx_rate,
             tx_amsdu: self.tx_amsdu,
+            tx_queue: self.tx_queue,
             tx_qos: self.tx_qos,
             aw_guard: self.aw_guard,
             mif_only: self.mif_only,

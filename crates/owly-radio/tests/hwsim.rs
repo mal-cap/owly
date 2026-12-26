@@ -210,6 +210,7 @@ fn settings(station: &str, mode: &str, run: &Path) -> Settings {
         aggregation: None,
         tx_rate: None,
         tx_amsdu: false,
+        tx_queue: None,
         tx_qos: false,
         aw_guard: false,
         mif_only: false,

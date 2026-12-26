@@ -97,6 +97,8 @@ pub struct Settings {
     pub tx_rate: Option<owly_awdl::TxRate>,
     /// Unicast as A-MSDUs, where the peer takes them.
     pub tx_amsdu: bool,
+    /// The most bytes to keep in the radio's queue.
+    pub tx_queue: Option<usize>,
     /// Single packets as QoS data.
     pub tx_qos: bool,
     /// No unicast in a slot's last AW unless the peer shares the next slot.

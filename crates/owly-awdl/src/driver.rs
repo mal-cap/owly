@@ -59,6 +59,12 @@ pub trait Air {
     /// full, to be tried again; a frame the radio refuses for any other
     /// reason is the radio's to log, and dropped.
     fn send(&mut self, frame: Frame) -> Result<(), Frame>;
+
+    /// The bytes handed over that the radio hasn't sent yet, where it can
+    /// tell.
+    fn queued(&self) -> usize {
+        0
+    }
 }
 
 /// The host's end of the link: the network interface its IPv6 sockets use
@@ -231,6 +237,7 @@ impl<A: Air, N: Netif> Driver<A, N> {
     }
 
     fn handle(&mut self, input: Input) {
+        self.node.set_queued(self.air.queued());
         let actions: Vec<Action> = self.node.handle(input).collect();
         for a in actions {
             match a {

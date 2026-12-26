@@ -645,3 +645,36 @@ fn block_ack_sessions_are_accepted_only_when_asked_to() {
         assert_eq!(answered, accept);
     }
 }
+
+// spec: AWDL-14
+#[test]
+fn unicast_waits_for_room_in_the_radios_queue_and_then_goes_as_one_amsdu() {
+    let radio = RadioConstraints {
+        channel: Channel(149),
+        presence: Presence::Fixed,
+    };
+    let mut cfg = Config::new(US, "owly", radio);
+    cfg.amsdu = true;
+    cfg.tx_queue = Some(10_000);
+    let mut n = Node::new(cfg, START);
+    let mut t = meet(&mut n, &seq([149; SLOTS]));
+    while n.clock().next_slot_us(t) < SLOT_US / 2 {
+        t = t.plus(256);
+    }
+    n.set_queued(10_000);
+    for i in 0..3 {
+        let packet = Ipv6Packet::echo_request(US, PHONE, 1, i, b"payload");
+        let a: Vec<Action> = n.handle(Input::Outbound { now: t, packet }).collect();
+        assert!(!transmits(&a).iter().any(|f| f.to == PHONE), "no room");
+        let soon = a
+            .iter()
+            .any(|a| matches!(a, Action::ArmTimer(at) if *at <= t.plus(1000)));
+        assert!(soon, "looks again soon");
+    }
+    assert_eq!(n.backlog(), 3);
+    n.set_queued(0);
+    let a = tick(&mut n, t.plus(500));
+    assert_eq!(transmits(&a).iter().filter(|f| f.to == PHONE).count(), 1);
+    assert_eq!(n.stats().tx_amsdu, 1);
+    assert_eq!(n.backlog(), 0);
+}

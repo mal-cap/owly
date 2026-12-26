@@ -199,6 +199,7 @@ aggregation = true       # overrides the driver's rx_ampdu: accept the phone's B
 tx_rate = "mcs7"         # overrides the driver's tx_rate: the data frame rate
 hostapd = "/usr/sbin/hostapd" # for a hidden AP, on cards with no ad-hoc mode; else found on PATH
 tx_amsdu = true          # send unicast as A-MSDUs where the peer takes them
+tx_queue = 49152         # hand the radio unicast only while fewer bytes than this wait in its queue
 mif_only = true          # send a MIF every 110 TU and no PSF
 aw_guard = true          # no unicast in a slot's last AW unless the peer stays for the next
 tx_qos = true            # send single packets as QoS data

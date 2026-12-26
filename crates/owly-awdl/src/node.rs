@@ -111,6 +111,10 @@ pub struct Config {
     pub accept_addba: bool,
     /// Send unicast packets to one peer as A-MSDUs, up to the peer's limit.
     pub amsdu: bool,
+    /// Hand the radio unicast only while fewer bytes than this wait in its
+    /// queue, where the [`Air`](crate::driver::Air) can tell. Packets then
+    /// wait here, where they fill A-MSDUs and miss no slot's end.
+    pub tx_queue: Option<usize>,
     /// The largest frame the radio takes, MAC header included.
     pub max_frame: usize,
     /// Peers heard more weakly than this, in dBm, aren't taken on; known
@@ -150,6 +154,7 @@ impl Config {
             no_ack,
             accept_addba: false,
             amsdu: false,
+            tx_queue: None,
             max_frame: 2304,
             rssi_threshold: Some(-65),
             neighbour_echo: true,
@@ -220,6 +225,8 @@ pub const MAX_PEERS: usize = 512;
 /// later, so the host's queue isn't flooded.
 const BURST: usize = 64;
 const BURST_PAUSE_US: u64 = 500;
+/// What a queued frame takes beyond its bytes, about.
+const QUEUED_OVERHEAD: usize = 1024;
 /// The most packets in one A-MSDU.
 const AMSDU_PACKETS: usize = 8;
 /// What a peer that announces no HT capabilities is assumed to take.
@@ -249,6 +256,8 @@ pub struct Node {
     next_echo: Time,
     /// Set when a burst was cut short.
     resume: Option<Time>,
+    /// Bytes of unicast the radio's queue has room for.
+    room: usize,
     /// The sync master and its channel, while its sequence has no slot on
     /// ours (a shared radio).
     no_overlap: Option<(MacAddr, u8)>,
@@ -275,6 +284,7 @@ impl Node {
             awdl_seq: 0,
             echo_seq: 0,
             resume: None,
+            room: usize::MAX,
             no_overlap: None,
             stats: Stats::default(),
         }
@@ -346,6 +356,14 @@ impl Node {
             return Some(self.multicast_wait(now));
         }
         self.peers.get(&to).map(|p| self.unicast_wait(p, now))
+    }
+
+    /// How many bytes wait in the radio's queue, for [`Config::tx_queue`].
+    pub fn set_queued(&mut self, bytes: usize) {
+        self.room = self
+            .cfg
+            .tx_queue
+            .map_or(usize::MAX, |most| most.saturating_sub(bytes));
     }
 
     /// Unicast packets waiting for their peer's slot (see [`UNICAST_QUEUE`]).
@@ -629,7 +647,7 @@ impl Node {
         let mut sent = 0;
         self.send_multicast(now, &mut sent, out);
         self.send_unicast(now, &mut sent, out);
-        if sent >= BURST {
+        if sent >= BURST || (self.room == 0 && !self.unicast.is_empty()) {
             self.resume = Some(now.plus(BURST_PAUSE_US));
         }
     }
@@ -833,6 +851,7 @@ impl Node {
         while let Some(q) = items.pop_front() {
             let dst = q.packet.dst;
             let open = *sent < BURST
+                && self.room > 0
                 && !blocked.contains(&dst)
                 && self
                     .peers
@@ -879,6 +898,7 @@ impl Node {
                 frame::amsdu_frame(self.cfg.addr, dst, seq, awdl_seq, &packets)
             };
             self.stats.tx_unicast += batch.len() as u64;
+            self.room = self.room.saturating_sub(bytes.len() + QUEUED_OVERHEAD);
             *sent += 1;
             out.push(Action::Transmit {
                 at: now,
