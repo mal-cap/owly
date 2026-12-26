@@ -12,7 +12,7 @@
 //! tokio runtime, so nothing else in the process delays its timers. It logs
 //! how late they fire.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::string::{String, ToString};
@@ -21,6 +21,7 @@ use std::vec::Vec;
 
 use tokio::sync::watch;
 
+use crate::channel::SLOTS;
 use crate::frame::Frame;
 use crate::{Action, Config, Input, Ipv6Packet, MacAddr, Node, PeerInfo, Time, UNICAST_QUEUE};
 
@@ -146,6 +147,7 @@ where
                 multicast: VecDeque::new(),
                 full: false,
                 overlap: None,
+                slots: BTreeMap::new(),
                 tx: TxStats::default(),
                 timer: Time(1),
                 lateness: Lateness::default(),
@@ -222,6 +224,8 @@ struct Driver<A, N> {
     full: bool,
     /// The no-overlap last logged.
     overlap: Option<(MacAddr, u8)>,
+    /// The channels of each peer's slots, last logged.
+    slots: BTreeMap<MacAddr, [u8; SLOTS]>,
     tx: TxStats,
     timer: Time,
     lateness: Lateness,
@@ -257,6 +261,30 @@ impl<A: Air, N: Netif> Driver<A, N> {
             }
         }
         self.log_overlap();
+        self.log_slots();
+    }
+
+    /// Says which channel a peer is on in each slot, when that changes: how
+    /// fast anything goes to it depends on the slots it gives our channel.
+    fn log_slots(&mut self) {
+        let home = self.node.config().radio.channel.0;
+        let slots = &mut self.slots;
+        for p in self.node.peers().filter(|p| p.valid) {
+            let Some(channels) = p.sequence.map(|s| s.channels()) else {
+                continue;
+            };
+            if slots.insert(p.mac, channels) != Some(channels) {
+                let shared = channels.iter().filter(|c| **c == home).count();
+                tracing::info!(
+                    "{} is on ch {home} in {shared} of 16 slots: {channels:?}",
+                    p.mac
+                );
+            }
+        }
+        if slots.len() > self.node.peers().count() {
+            let node = &self.node;
+            slots.retain(|mac, _| node.peers().any(|p| p.mac == *mac));
+        }
     }
 
     /// Says when a shared radio's channel stops or starts overlapping the
