@@ -103,8 +103,8 @@ pub struct SendArgs {
     #[arg(long)]
     to: Option<String>,
     /// Skip mDNS: try the receiver at this AWDL address on port 8770
-    /// (DISC-5).
-    #[arg(long, conflicts_with = "to")]
+    /// (DISC-5). With `--to`, only if it answers by that name.
+    #[arg(long)]
     mac: Option<String>,
     /// Send a link instead of files.
     #[arg(long)]
@@ -236,6 +236,14 @@ async fn send_inner(bus: Option<&str>, args: SendArgs) -> io::Result<ExitCode> {
             let receiver = knock(&sender, addr, Duration::from_secs(seconds))
                 .await?
                 .ok_or_else(|| io::Error::other("the receiver at that address doesn't list us"))?;
+            if let Some(to) = &to
+                && !same_name(to, &receiver.computer_name)
+            {
+                return Err(io::Error::other(format!(
+                    "{:?} answered at that address, not {to:?}",
+                    receiver.computer_name
+                )));
+            }
             Listed {
                 instance: mac,
                 name: receiver.computer_name,
