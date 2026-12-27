@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use owly_awdl::tlv::HtCapabilities;
+
 use crate::radio::MacAddr;
 
 use crate::nl80211::{Kind, Nl80211, Wiphy};
@@ -70,7 +72,14 @@ pub trait Ops: Send + Sync {
     fn start_go(&self, iface: &str, freq: u32, mac: MacAddr) -> io::Result<()>;
     /// Registers an AWDL peer as an authorized station, with association
     /// ID `aid`, on the AP or group owner `iface`, without it having joined.
-    fn add_station(&self, iface: &str, mac: MacAddr, aid: u16) -> io::Result<()>;
+    /// With `ht`, the driver may send it A-MPDUs.
+    fn add_station(
+        &self,
+        iface: &str,
+        mac: MacAddr,
+        aid: u16,
+        ht: Option<HtCapabilities>,
+    ) -> io::Result<()>;
     /// Removes a station from `iface`.
     fn del_station(&self, iface: &str, mac: MacAddr) -> io::Result<()>;
     /// Sets `/proc/sys/<key>`, with `key` in slashes.
@@ -299,8 +308,14 @@ impl Ops for System {
         Nl80211::open()?.start_go(self.ifindex(iface)?, freq, mac)
     }
 
-    fn add_station(&self, iface: &str, mac: MacAddr, aid: u16) -> io::Result<()> {
-        Nl80211::open()?.add_station(self.ifindex(iface)?, mac, aid)
+    fn add_station(
+        &self,
+        iface: &str,
+        mac: MacAddr,
+        aid: u16,
+        ht: Option<HtCapabilities>,
+    ) -> io::Result<()> {
+        Nl80211::open()?.add_station(self.ifindex(iface)?, mac, aid, ht)
     }
 
     fn del_station(&self, iface: &str, mac: MacAddr) -> io::Result<()> {

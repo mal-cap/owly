@@ -26,6 +26,8 @@ A Linux Wi-Fi card can't hop channels the way an Apple device does, so `owly-rad
 
 Accepting Block Ack (AWDL-15) only helps where the hardware answers A-MPDUs itself: `rx_ampdu` in `crates/owly-radio/drivers.toml` says which cards do.
 
+Sending A-MPDUs takes firmware that builds them, which only does so for a station it knows with its HT capabilities, and once the peer agreed to a Block Ack session. With `tx_ampdu`, `owly-radio` registers the peers with the capabilities they announce, and sends every packet as ACKed QoS data.
+
 ## Workarounds
 
 **OWLY-1** (receiver, SHOULD) Owly's radio doesn't carry the receiver's records in the Service Response TLV, so the receiver announces in bursts (MDNS-7). The burst depends on the placement, so the radio layer chooses it, and it SHOULD be:
@@ -44,6 +46,7 @@ Accepting Block Ack (AWDL-15) only helps where the hardware answers A-MPDUs itse
 - **Wi-Fi turned off:** while rfkill blocks the card, its interfaces don't come up. `owly-radio`'s probe reports it, and the radio doesn't start, rather than failing partway.
 - **Firewall (NET-4):** host firewalls must let TCP `8771` in from `fe80::/10` on `awdl0`. `owly-radio`'s probe warns when ufw is on, `omdrop firewall install` adds the rule, and the NixOS module opens the port.
 - **Peer stations:** some drivers send injected data frames one firmware command at a time, unless the receiver is a station they know, which they send to on their data path. Where a `drivers.toml` entry sets `peer_stations`, `owly-radio` registers each valid peer as an authorized station on exclusive mode's hidden AP, which ACKs for the node, and removes it when the peer expires and before teardown. With an ath12k patched to send to such stations, the Qualcomm WCN7850's firmware holds data to a station of a WPA2 AP until keys are installed, which never happens for a peer, so that needs `hidden_ap_open` as well: the hidden AP runs open, with an empty MAC accept list so that nothing can join it.
+- **Block Ack requests:** ath12k's firmware asks for a session by itself, but not on AWDL's BSSID, and an iPhone doesn't answer that. With `tx_ampdu`, the node sends the same request on AWDL's BSSID, with the dialog token the firmware uses (1), every 30 ms while it isn't bundling: the answer then counts as one to the firmware's request. The session starts with the number the radio gives its next frame, which the kernel's TX reports show, as the firmware numbers frames itself. A peer is only asked once it has sent something, since a Mac doesn't answer before. After 100 frames ACKed one by one, the session counts as over and the node asks again.
 - **Unflagged FCS:** some drivers, such as ath12k on the Qualcomm WCN7850, append the FCS to captured frames without setting radiotap's FCS flag, so every frame ends in four bytes that don't parse. When the flag is missing, `owly-radio` strips the last four bytes if they are the CRC-32 of the rest.
 
 ## Testing

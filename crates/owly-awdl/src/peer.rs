@@ -43,6 +43,8 @@ pub struct PeerInfo {
     pub name: String,
     pub devclass: u8,
     pub rssi: Option<i8>,
+    /// What its HT Capabilities TLV announced, if it sent one.
+    pub ht: Option<HtCapabilities>,
 }
 
 impl Peer {
@@ -71,6 +73,7 @@ impl Peer {
             name: self.name.clone(),
             devclass: self.devclass,
             rssi: self.rssi,
+            ht: self.ht,
         }
     }
 

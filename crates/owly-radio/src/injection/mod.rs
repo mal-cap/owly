@@ -33,6 +33,8 @@ use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use owly_awdl::tlv::HtCapabilities;
+
 use crate::radio::{Backend, Capabilities, Error, Link, LinkState, MacAddr, PeerInfo};
 
 use crate::config::{CONFIG, Config};
@@ -93,6 +95,8 @@ pub struct Settings {
     pub channels: Option<Vec<u8>>,
     /// Overrides the quirk's `rx_ampdu`.
     pub aggregation: Option<bool>,
+    /// Overrides the quirk's `tx_ampdu`.
+    pub tx_ampdu: Option<bool>,
     /// The data frame rate.
     pub tx_rate: Option<owly_awdl::TxRate>,
     /// Unicast as A-MSDUs, where the peer takes them.
@@ -273,7 +277,9 @@ impl Injection {
             prepared.hostapd,
             prepared.rejoin,
             prepared.beside,
-            prepared.stations.map(Stations::on),
+            prepared
+                .stations
+                .map(|s| Stations::on(s, prepared.station_ht)),
             peers.clone(),
             node.failed(),
             stopped,
@@ -362,8 +368,11 @@ impl Backend for Injection {
 /// asks for them.
 struct Stations {
     iface: String,
-    /// Each registered peer's association ID.
-    aids: BTreeMap<MacAddr, u16>,
+    /// Register them with their HT capabilities.
+    ht: bool,
+    /// Each registered peer's association ID, and the capabilities it was
+    /// registered with.
+    aids: BTreeMap<MacAddr, (u16, Option<HtCapabilities>)>,
 }
 
 impl Stations {
@@ -372,23 +381,29 @@ impl Stations {
     /// peer.
     const MAX: u16 = 32;
 
-    fn on(iface: String) -> Self {
+    fn on(iface: String, ht: bool) -> Self {
         Stations {
             iface,
+            ht,
             aids: BTreeMap::new(),
         }
     }
 
     /// Registers the peers not yet registered, each with the lowest free
-    /// association ID, and removes those no longer valid. A peer the driver
+    /// association ID, and removes those no longer valid. One whose HT
+    /// capabilities came later is registered again with them. A peer the driver
     /// won't register is logged, and tried again when the peers next
     /// change; its data goes out as it would without a station.
     async fn sync(&mut self, ops: &Arc<dyn Ops>, peers: &[PeerInfo]) {
         let gone: Vec<MacAddr> = self
             .aids
-            .keys()
-            .filter(|mac| !peers.iter().any(|p| p.mac == **mac))
-            .copied()
+            .iter()
+            .filter(|(mac, (_, ht))| {
+                !peers
+                    .iter()
+                    .any(|p| p.mac == **mac && (!self.ht || p.ht == *ht))
+            })
+            .map(|(mac, _)| *mac)
             .collect();
         for mac in gone {
             self.aids.remove(&mac);
@@ -398,7 +413,8 @@ impl Stations {
             if self.aids.contains_key(&p.mac) {
                 continue;
             }
-            let Some(aid) = (1..=Self::MAX).find(|a| !self.aids.values().any(|v| v == a)) else {
+            let Some(aid) = (1..=Self::MAX).find(|a| !self.aids.values().any(|(v, _)| v == a))
+            else {
                 tracing::warn!(
                     "{} has {} peer stations already; {} gets none",
                     self.iface,
@@ -408,8 +424,9 @@ impl Stations {
                 continue;
             };
             let (ops, iface, mac) = (ops.clone(), self.iface.clone(), p.mac);
+            let ht = p.ht.filter(|_| self.ht);
             let added =
-                tokio::task::spawn_blocking(move || ops.add_station(&iface, mac, aid)).await;
+                tokio::task::spawn_blocking(move || ops.add_station(&iface, mac, aid, ht)).await;
             match added {
                 Ok(Ok(())) => tracing::info!("{mac} registered on {}, AID {aid}", self.iface),
                 Ok(Err(e)) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -419,7 +436,7 @@ impl Stations {
                 }
                 Err(_) => continue,
             }
-            self.aids.insert(mac, aid);
+            self.aids.insert(mac, (aid, ht));
         }
     }
 

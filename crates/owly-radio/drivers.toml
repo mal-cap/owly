@@ -53,6 +53,12 @@
 #                hold data to a station of a WPA2 AP until its keys are
 #                installed, which never happens for a peer: set
 #                hidden_ap_open with it then
+#   tx_ampdu     exclusive mode with a hidden AP: send A-MPDUs (default
+#                false). Registers peers as peer_stations does, with their HT
+#                capabilities, and asks them for the Block Ack session on
+#                AWDL's BSSID, which ath12k's firmware doesn't. Needs a driver
+#                that sends injected data to a station on its data path and
+#                reports each frame's sequence number, so not stock ath12k
 #   hidden_ap_open
 #                run exclusive mode's hidden AP open rather than WPA2, with
 #                an empty MAC accept list so nothing can join it (default

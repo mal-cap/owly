@@ -7,6 +7,8 @@
 
 use std::io;
 
+use owly_awdl::tlv::HtCapabilities;
+
 use crate::radio::MacAddr;
 
 use crate::netlink::{Attrs, Genl, NLM_F_DUMP, as_str, as_u32, attr, attrs};
@@ -41,6 +43,7 @@ const ATTR_STA_LISTEN_INTERVAL: u16 = 18;
 const ATTR_STA_SUPPORTED_RATES: u16 = 19;
 const ATTR_WIPHY_BANDS: u16 = 22;
 const ATTR_MNTR_FLAGS: u16 = 23;
+const ATTR_HT_CAPABILITY: u16 = 31;
 const ATTR_SUPPORTED_IFTYPES: u16 = 32;
 const ATTR_REG_ALPHA2: u16 = 33;
 const ATTR_BSS_BASIC_RATES: u16 = 36;
@@ -522,9 +525,15 @@ impl Nl80211 {
     /// Adds `mac` to AP or group owner `ifindex` as an authorized station
     /// with association ID `aid`, so the driver sends it data. cfg80211
     /// marks it authenticated and associated, as for a station that joined.
-    pub fn add_station(&mut self, ifindex: u32, mac: MacAddr, aid: u16) -> io::Result<()> {
+    pub fn add_station(
+        &mut self,
+        ifindex: u32,
+        mac: MacAddr,
+        aid: u16,
+        ht: Option<HtCapabilities>,
+    ) -> io::Result<()> {
         self.genl
-            .request(CMD_NEW_STATION, 0, &new_station(ifindex, mac, aid))
+            .request(CMD_NEW_STATION, 0, &new_station(ifindex, mac, aid, ht))
             .map(drop)
     }
 
@@ -552,9 +561,8 @@ impl Nl80211 {
 }
 
 /// `NEW_STATION` for an AWDL peer: authorized, with WME and 802.11a/g's
-/// OFDM rates, which both bands have. Capabilities such as HT would go
-/// here too.
-fn new_station(ifindex: u32, mac: MacAddr, aid: u16) -> Attrs {
+/// OFDM rates, which both bands have, and its HT capabilities if given.
+fn new_station(ifindex: u32, mac: MacAddr, aid: u16, ht: Option<HtCapabilities>) -> Attrs {
     /// 6 to 54 Mbit/s, in 500 kbit/s units.
     const RATES: [u8; 8] = [12, 18, 24, 36, 48, 72, 96, 108];
     let flags: u32 = 1 << STA_FLAG_AUTHORIZED | 1 << STA_FLAG_WME;
@@ -568,6 +576,16 @@ fn new_station(ifindex: u32, mac: MacAddr, aid: u16) -> Attrs {
             ATTR_STA_FLAGS2,
             &[flags.to_ne_bytes(), flags.to_ne_bytes()].concat(),
         );
+    // Without any MCS it's no HT station, and ath12k's firmware crashes on
+    // one.
+    if let Some(ht) = ht.filter(|h| h.rx_mcs != 0) {
+        // The HT Capabilities element's body.
+        let mut cap = [0u8; 26];
+        cap[..2].copy_from_slice(&ht.capabilities.to_le_bytes());
+        cap[2] = ht.ampdu_params;
+        cap[3..7].copy_from_slice(&ht.rx_mcs.to_le_bytes());
+        a.bytes(ATTR_HT_CAPABILITY, &cap);
+    }
     a
 }
 
@@ -654,7 +672,20 @@ mod tests {
     #[test]
     fn a_peer_station_is_authorized_with_wme() {
         let mac: MacAddr = "86:08:04:8a:2b:f4".parse().unwrap();
-        let a = new_station(5, mac, 3);
+        let phone = HtCapabilities {
+            capabilities: 0x886f,
+            ampdu_params: 0x1b,
+            rx_mcs: 0xffff,
+        };
+        let a = new_station(5, mac, 3, Some(phone));
+        let cap = attr(&a.0, ATTR_HT_CAPABILITY).unwrap();
+        assert_eq!(cap[..7], [0x6f, 0x88, 0x1b, 0xff, 0xff, 0, 0]);
+        assert_eq!(cap.len(), 26, "the element's body");
+        // ath12k's firmware crashes on an HT station without rates.
+        for none in [None, Some(HtCapabilities { rx_mcs: 0, ..phone })] {
+            let a = new_station(5, mac, 3, none);
+            assert_eq!(attr(&a.0, ATTR_HT_CAPABILITY), None);
+        }
         assert_eq!(attr(&a.0, ATTR_MAC), Some(&mac.0[..]));
         assert_eq!(attr(&a.0, ATTR_STA_AID), Some(&3u16.to_ne_bytes()[..]));
         let f = attr(&a.0, ATTR_STA_FLAGS2).unwrap();

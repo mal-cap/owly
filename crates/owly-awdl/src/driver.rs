@@ -22,7 +22,7 @@ use std::vec::Vec;
 use tokio::sync::watch;
 
 use crate::channel::SLOTS;
-use crate::frame::Frame;
+use crate::frame::{Frame, parse_header};
 use crate::{Action, Config, Input, Ipv6Packet, MacAddr, Node, PeerInfo, Time, UNICAST_QUEUE};
 
 /// Unicast the radio couldn't take is kept for its peer's next slot, as
@@ -45,6 +45,9 @@ pub struct Received {
     pub bytes: Vec<u8>,
     /// dBm, when the radio reports it.
     pub rssi: Option<i8>,
+    /// Set when this is the radio's report on a frame of ours, as it went
+    /// out: whether its receiver ACKed it.
+    pub sent: Option<bool>,
 }
 
 /// Where the node's frames go out and the peers' come in: a radio that
@@ -391,6 +394,12 @@ impl<A: Air, N: Netif> Driver<A, N> {
         self.unicast = kept;
     }
 
+    /// Whether we're a frame's transmitter. Between two of these drivers
+    /// without a radio, the other's frames carry TX flags too.
+    fn is_ours(&self, bytes: &[u8]) -> bool {
+        parse_header(bytes).is_some_and(|h| h.src == self.node.config().addr)
+    }
+
     /// When to try the frames waiting again, if any are.
     fn retry_at(&self) -> Option<tokio::time::Instant> {
         if self.full || !self.multicast.is_empty() {
@@ -434,11 +443,12 @@ impl<A: Air, N: Netif> Driver<A, N> {
         let s = self.node.stats();
         let l = &self.lateness;
         tracing::info!(
-            "STATS tx_action {} tx_unicast {} tx_multicast {} tx_amsdu {} | radio full {} gave up {} | rx_action {} rx_data {} rx_malformed {} delivered {} reordered {} | dropped no_peer {} queue {} expired {} | syn held {} released {} | no_overlap {} | timer late avg {} µs max {} µs",
+            "STATS tx_action {} tx_unicast {} tx_multicast {} tx_amsdu {} tx_addba {} | radio full {} gave up {} | rx_action {} rx_data {} rx_malformed {} delivered {} reordered {} | dropped no_peer {} queue {} expired {} | syn held {} released {} | no_overlap {} | timer late avg {} µs max {} µs",
             s.tx_action,
             s.tx_unicast,
             s.tx_multicast,
             s.tx_amsdu,
+            s.tx_addba,
             self.tx.again,
             self.tx.dropped,
             s.rx_action,
@@ -475,7 +485,12 @@ async fn run<A: Air, N: Netif>(mut d: Driver<A, N>) -> Result<(), String> {
             r = d.air.recv() => match r {
                 Ok(rx) => {
                     let now = d.now();
-                    d.handle(Input::Frame { rx_time: now, rssi: rx.rssi, bytes: &rx.bytes });
+                    d.handle(match rx.sent {
+                        Some(acked) if d.is_ours(&rx.bytes) => {
+                            Input::Sent { now, acked, bytes: &rx.bytes }
+                        }
+                        _ => Input::Frame { rx_time: now, rssi: rx.rssi, bytes: &rx.bytes },
+                    });
                 }
                 Err(e) => return Err(e.to_string()),
             },

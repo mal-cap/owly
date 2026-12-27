@@ -66,6 +66,12 @@ pub struct Quirk {
     /// peer: `hidden_ap_open` then goes with it.
     #[serde(default)]
     pub peer_stations: bool,
+    /// Send A-MPDUs: register the peers as `peer_stations` does, with their
+    /// HT capabilities, and open the Block Ack sessions the firmware asks
+    /// for in a way iPhones don't answer. radio.toml's `tx_ampdu` overrides
+    /// it.
+    #[serde(default)]
+    pub tx_ampdu: bool,
     /// Run exclusive mode's hidden AP open rather than WPA2, with an empty
     /// MAC accept list so that nothing can join it.
     #[serde(default)]

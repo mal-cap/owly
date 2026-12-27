@@ -793,3 +793,136 @@ fn an_amsdu_with_space_left_waits_while_the_radio_is_busy() {
     assert_eq!(transmits(&a).iter().filter(|f| f.to == PHONE).count(), 1);
     assert_eq!(n.backlog(), 0);
 }
+
+/// A Block Ack from the phone.
+fn block_ack() -> Vec<u8> {
+    let mut f = vec![0x94, 0, 0, 0];
+    f.extend_from_slice(&US.0);
+    f.extend_from_slice(&PHONE.0);
+    f.extend_from_slice(&[0; 12]);
+    f
+}
+
+/// Reports `count` ACKed QoS data frames to the phone, numbered from
+/// `first` by the radio, and returns the start of each session asked for.
+fn sent(n: &mut Node, now: Time, first: u16, count: u16) -> Vec<u16> {
+    let mut asked = Vec::new();
+    for seq in first..first + count {
+        let bytes = frame::qos_data_frame(US, PHONE, seq & 0x0fff, 0, &[0x60; 40]);
+        let input = Input::Sent {
+            now,
+            acked: true,
+            bytes: &bytes,
+        };
+        let a: Vec<Action> = n.handle(input).collect();
+        asked.extend(session_requests(&a));
+    }
+    asked
+}
+
+/// The starts of the sessions `actions` ask the phone for.
+fn session_requests(actions: &[Action]) -> Vec<u16> {
+    transmits(actions)
+        .into_iter()
+        .filter(|f| f.to == PHONE && f.is_action())
+        .map(|f| match frame::parse(&f.bytes).unwrap() {
+            frame::Received::AddBaRequest {
+                header,
+                token,
+                params,
+                timeout,
+                start,
+            } => {
+                assert_eq!(header.bssid, owly_awdl::BSSID);
+                assert_eq!((token, params, timeout), (1, 0x1002, 0));
+                start
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+fn asking_node() -> (Node, Time) {
+    let radio = RadioConstraints {
+        channel: Channel(149),
+        presence: Presence::Fixed,
+    };
+    let mut cfg = Config::new(US, "owly", radio);
+    cfg.request_addba = true;
+    cfg.qos_data = true;
+    let mut n = Node::new(cfg, START);
+    let mut t = meet(&mut n, &seq([149; SLOTS]));
+    while n.clock().next_slot_us(t) < SLOT_US / 2 {
+        t = t.plus(256);
+    }
+    (n, t)
+}
+
+// spec: AWDL-15
+#[test]
+fn a_session_towards_a_peer_is_asked_for_until_it_sends_block_acks() {
+    let (mut n, t) = asking_node();
+    // It hasn't sent us anything yet, so it wouldn't answer.
+    assert_eq!(sent(&mut n, t, 4094, 2), []);
+    // It has: from the number the radio gives the next frame, which wraps.
+    let a = feed(&mut n, t, &data_from_phone(&tcp_syn()));
+    assert_eq!(session_requests(&a), [0]);
+    // Again after 30 ms, from where the numbers are by then.
+    assert_eq!(sent(&mut n, t.plus(10_000), 0, 3), []);
+    let a = tick(&mut n, t.plus(29_000));
+    assert_eq!(session_requests(&a), []);
+    assert!(
+        a.iter()
+            .any(|a| matches!(a, Action::ArmTimer(at) if *at <= t.plus(30_000)))
+    );
+    assert_eq!(session_requests(&tick(&mut n, t.plus(30_000))), [3]);
+    // The phone sends Block Acks: enough.
+    feed(&mut n, t.plus(35_000), &block_ack());
+    assert_eq!(sent(&mut n, t.plus(200_000), 3, 100), []);
+    feed(&mut n, t.plus(200_000), &block_ack());
+    assert_eq!(sent(&mut n, t.plus(210_000), 103, 100), []);
+    // ACKed one by one for more than 100 frames, the session is over.
+    assert_eq!(sent(&mut n, t.plus(220_000), 203, 1), [204]);
+    assert_eq!(n.stats().tx_addba, 3);
+}
+
+// spec: AWDL-15
+#[test]
+fn a_session_is_asked_for_only_while_frames_go_to_the_peer() {
+    let (mut n, t) = asking_node();
+    feed(&mut n, t, &data_from_phone(&tcp_syn()));
+    assert_eq!(sent(&mut n, t, 7, 1), [8]);
+    let later = t.plus(1_100_000);
+    feed(
+        &mut n,
+        later,
+        &phone_frame(subtype::PSF, &seq([149; SLOTS]), 700, 64),
+    );
+    assert_eq!(session_requests(&tick(&mut n, later)), []);
+    // Never for a frame it doesn't concern: someone else's Block Ack,
+    // plain data, another TID.
+    let mut other = block_ack();
+    other[4..10].copy_from_slice(&[2, 9, 9, 9, 9, 9]);
+    feed(&mut n, later, &other);
+    let mut voice = frame::qos_data_frame(US, PHONE, 9, 0, &[0x60; 40]);
+    voice[24] = 6;
+    let plain = frame::data_frame(US, PHONE, 9, 0, &[0x60; 40]);
+    for bytes in [&voice, &plain] {
+        let input = Input::Sent {
+            now: later,
+            acked: true,
+            bytes,
+        };
+        let a: Vec<Action> = n.handle(input).collect();
+        assert_eq!(session_requests(&a), []);
+    }
+}
+
+// spec: AWDL-15
+#[test]
+fn no_session_is_asked_for_by_default() {
+    let mut n = node(149, Presence::Fixed);
+    let t = meet(&mut n, &seq([149; SLOTS]));
+    feed(&mut n, t, &data_from_phone(&tcp_syn()));
+    assert_eq!(sent(&mut n, t, 7, 200), []);
+}

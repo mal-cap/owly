@@ -33,6 +33,15 @@ pub enum Input<'a> {
         rssi: Option<i8>,
         bytes: &'a [u8],
     },
+    /// The radio's report on a frame of ours, from its 802.11 MAC header on
+    /// as it went out: whether its receiver ACKed it. Only for
+    /// [`Config::request_addba`], which needs the sequence numbers the radio
+    /// gave the frames.
+    Sent {
+        now: Time,
+        acked: bool,
+        bytes: &'a [u8],
+    },
     /// The timer the node last asked for expired; or just the time now.
     Timer(Time),
     /// A packet the IP stack wants sent.
@@ -110,6 +119,12 @@ pub struct Config {
     pub no_ack: bool,
     /// Accept a peer's Block Ack session (AWDL-15).
     pub accept_addba: bool,
+    /// Open Block Ack sessions towards peers (AWDL-15), for a radio whose
+    /// firmware sends A-MPDUs but asks for the session outside AWDL's BSSID,
+    /// where an iPhone doesn't answer. The node's request, on AWDL's BSSID,
+    /// carries [`RADIO_ADDBA_TOKEN`], so the answer counts as one to the
+    /// firmware's own. Needs [`Input::Sent`].
+    pub request_addba: bool,
     /// Send unicast packets to one peer as A-MSDUs, up to the peer's limit.
     pub amsdu: bool,
     /// Hand the radio unicast only while fewer bytes than this wait in its
@@ -155,6 +170,7 @@ impl Config {
             rate: TxRate::BASIC,
             no_ack,
             accept_addba: false,
+            request_addba: false,
             amsdu: false,
             tx_queue: None,
             max_frame: 2304,
@@ -180,6 +196,8 @@ pub struct Stats {
     pub tx_multicast: u64,
     pub tx_amsdu: u64,
     pub delivered: u64,
+    /// Requests for a Block Ack session towards a peer.
+    pub tx_addba: u64,
     /// Frames of a Block Ack session that waited for an earlier one.
     pub rx_reordered: u64,
     pub dropped_no_peer: u64,
@@ -233,6 +251,18 @@ const BURST_PAUSE_US: u64 = 500;
 const QUEUED_OVERHEAD: usize = 1024;
 /// Block Ack sessions kept in order at most. A phone opens one or two.
 const SESSIONS: usize = 16;
+/// The dialog token ath12k's firmware gives each of its ADDBA requests.
+pub const RADIO_ADDBA_TOKEN: u8 = 1;
+/// How often a peer is asked for a session: the firmware takes an answer
+/// within 100 ms of its own request, which it repeats in bursts.
+const ASK_US: u64 = 30_000;
+/// After this many requests without a session, one a second.
+const ASKS: u32 = 100;
+const ASK_SLOWLY_US: u64 = 1_000_000;
+/// A peer is only asked while frames go to it: the last one this recently.
+const ASK_WHILE_US: u64 = 1_000_000;
+/// ACKed frames without a Block Ack after which a session counts as over.
+const UNAGGREGATED: u32 = 100;
 /// The most packets in one A-MSDU.
 const AMSDU_PACKETS: usize = 8;
 /// What a peer that announces no HT capabilities is assumed to take.
@@ -251,6 +281,29 @@ struct Session {
     frames: Reorder<Vec<Ipv6Packet>>,
 }
 
+/// The Block Ack session towards a peer.
+#[derive(Default)]
+struct Towards {
+    /// The sequence number the radio gives its next frame, once known.
+    next: Option<u16>,
+    /// When its last frame went.
+    sent: Time,
+    /// It has sent us unicast. Until then a Mac doesn't answer.
+    heard: bool,
+    /// It answers with Block Acks.
+    open: bool,
+    /// Frames it ACKed since its last Block Ack.
+    single: u32,
+    asked: u32,
+    ask_at: Time,
+}
+
+impl Towards {
+    fn asks(&self, now: Time) -> bool {
+        !self.open && self.heard && self.next.is_some() && now.since(self.sent) < ASK_WHILE_US
+    }
+}
+
 /// An AWDL node.
 pub struct Node {
     cfg: Config,
@@ -263,6 +316,8 @@ pub struct Node {
     held: VecDeque<Queued>,
     /// By peer and traffic identifier.
     sessions: BTreeMap<(MacAddr, u8), Session>,
+    /// By peer, with [`Config::request_addba`].
+    towards: BTreeMap<MacAddr, Towards>,
     seq: u16,
     awdl_seq: u16,
     echo_seq: u16,
@@ -301,6 +356,7 @@ impl Node {
             multicast: VecDeque::new(),
             held: VecDeque::new(),
             sessions: BTreeMap::new(),
+            towards: BTreeMap::new(),
             seq: 0,
             awdl_seq: 0,
             echo_seq: 0,
@@ -325,6 +381,10 @@ impl Node {
             } => {
                 self.receive(rx_time, rssi, bytes, &mut out);
                 rx_time
+            }
+            Input::Sent { now, acked, bytes } => {
+                self.sent(now, acked, bytes);
+                now
             }
             Input::Timer(now) => now,
             Input::Outbound { now, packet } => {
@@ -439,6 +499,7 @@ impl Node {
                 && header.dst == self.cfg.addr
                 && self.peers.contains_key(&header.src) =>
             {
+                self.heard(header.src);
                 self.open_session(now, header.src, token, params, start, out);
                 let seq = self.next_seq();
                 let bytes =
@@ -459,7 +520,79 @@ impl Node {
                 amsdu,
                 body,
             } if header.src != self.cfg.addr => self.rx_data(now, &header, tid, amsdu, body, out),
+            Received::BlockAck { dst, src } if dst == self.cfg.addr => {
+                if let Some(t) = self.towards.get_mut(&src) {
+                    (t.open, t.single, t.asked) = (true, 0, 0);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Notes that a peer has sent us unicast.
+    fn heard(&mut self, src: MacAddr) {
+        if self.cfg.request_addba && self.peers.contains_key(&src) {
+            self.towards.entry(src).or_default().heard = true;
+        }
+    }
+
+    /// Notes the sequence number a unicast QoS data frame went out with, and
+    /// a session that has ended.
+    fn sent(&mut self, now: Time, acked: bool, bytes: &[u8]) {
+        let Ok(Received::Data {
+            header,
+            tid: Some(0),
+            ..
+        }) = frame::parse(bytes)
+        else {
+            return;
+        };
+        if !self.cfg.request_addba
+            || header.src != self.cfg.addr
+            || !self.peers.contains_key(&header.dst)
+        {
+            return;
+        }
+        let t = self.towards.entry(header.dst).or_default();
+        t.next = Some((header.seq + 1) & 0x0fff);
+        t.sent = now;
+        t.single += u32::from(acked);
+        if t.single > UNAGGREGATED {
+            t.open = false;
+        }
+    }
+
+    /// Asks the peers without a session towards them for one (AWDL-15).
+    fn ask_sessions(&mut self, now: Time, out: &mut Vec<Action>) {
+        let due: Vec<(MacAddr, u16)> = self
+            .towards
+            .iter()
+            .filter(|(_, t)| t.asks(now) && now >= t.ask_at)
+            .filter(|(mac, _)| self.may_send(**mac, now))
+            .filter_map(|(mac, t)| Some((*mac, t.next?)))
+            .collect();
+        for (mac, start) in due {
+            let seq = self.next_seq();
+            let bytes = frame::addba_request(self.cfg.addr, mac, seq, RADIO_ADDBA_TOKEN, start);
+            self.stats.tx_addba += 1;
+            out.push(Action::Transmit {
+                at: now,
+                frame: Frame {
+                    bytes,
+                    to: mac,
+                    rate: TxRate::BASIC,
+                    no_ack: false,
+                },
+            });
+            if let Some(t) = self.towards.get_mut(&mac) {
+                t.asked += 1;
+                let wait = if t.asked < ASKS {
+                    ASK_US
+                } else {
+                    ASK_SLOWLY_US
+                };
+                t.ask_at = now.plus(wait);
+            }
         }
     }
 
@@ -541,6 +674,9 @@ impl Node {
         // NET-3: IPv6 only. And never another node's unicast, which a
         // monitor hears too.
         let us = self.cfg.addr;
+        if header.dst == us {
+            self.heard(src);
+        }
         let packets: Vec<Ipv6Packet> = msdus
             .into_iter()
             .filter(|m| m.ethertype == 0x86dd && (m.dst == us || m.dst.is_multicast()))
@@ -748,6 +884,7 @@ impl Node {
         self.filling = false;
         let mut sent = 0;
         self.send_multicast(now, &mut sent, out);
+        self.ask_sessions(now, out);
         self.send_unicast(now, &mut sent, out);
         if sent >= BURST || self.filling || (self.room == 0 && !self.unicast.is_empty()) {
             self.resume = Some(now.plus(BURST_PAUSE_US));
@@ -788,6 +925,7 @@ impl Node {
         self.unicast.retain(|q| peers.contains_key(&q.packet.dst));
         self.stats.dropped_no_peer += (before - self.unicast.len()) as u64;
         self.sessions.retain(|(mac, _), _| peers.contains_key(mac));
+        self.towards.retain(|mac, _| peers.contains_key(mac));
         let expired = |q: &Queued, limit: u64| now.since(q.at) >= limit;
         let before = self.unicast.len() + self.multicast.len();
         self.unicast.retain(|q| !expired(q, PACKET_EXPIRY_US));
@@ -1046,6 +1184,10 @@ impl Node {
         }
         for s in self.sessions.values() {
             t = t.min(s.frames.deadline().unwrap_or(t));
+        }
+        for (mac, _) in self.towards.iter().filter(|(_, s)| s.asks(now)) {
+            let at = self.towards[mac].ask_at.max(now);
+            t = t.min(at.plus(self.send_wait(*mac, at).unwrap_or(0)));
         }
         let mut seen: Vec<MacAddr> = Vec::new();
         for q in &self.unicast {

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use owly_awdl::election::Ranking;
+use owly_awdl::tlv::HtCapabilities;
 use owly_awdl::{Presence, TxRate};
 use owly_radio::injection::{AP, Awdl, GO, IBSS, Injection, MONITOR, Settings, StartAwdl};
 use owly_radio::journal::Step;
@@ -331,8 +332,15 @@ impl Ops for FakeOps {
         Ok(())
     }
     /// Refuses the second peer, as a driver out of station slots would.
-    fn add_station(&self, iface: &str, mac: MacAddr, aid: u16) -> io::Result<()> {
-        self.call(format!("station {iface} {mac} {aid}"));
+    fn add_station(
+        &self,
+        iface: &str,
+        mac: MacAddr,
+        aid: u16,
+        ht: Option<HtCapabilities>,
+    ) -> io::Result<()> {
+        let ht = ht.map_or(String::new(), |h| format!(" ht {:04x}", h.capabilities));
+        self.call(format!("station {iface} {mac} {aid}{ht}"));
         if mac == REFUSED.parse().unwrap() {
             return Err(io::Error::other("ENOSPC"));
         }
@@ -470,6 +478,7 @@ impl Fx {
             country: None,
             channels: None,
             aggregation: None,
+            tx_ampdu: None,
             tx_rate: None,
             tx_amsdu: false,
             tx_queue: None,
@@ -503,6 +512,7 @@ impl Fx {
                 name: "iPhone".into(),
                 devclass: 2,
                 rssi: None,
+                ht: Some(IPHONE_HT),
             };
             peers.send_replace(vec![phone]);
             *published.lock().unwrap() = Some(peers);
@@ -1003,6 +1013,56 @@ async fn exclusive_mode_runs_a_hidden_ap_without_ad_hoc_mode() {
     assert_eq!(*link.state.borrow(), LinkState::Up);
 }
 
+const IPHONE_HT: HtCapabilities = HtCapabilities {
+    capabilities: 0x886f,
+    ampdu_params: 0x1b,
+    rx_mcs: 0xffff,
+};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tx_ampdu_registers_peers_with_their_ht_capabilities() {
+    let fx = Fx::with(|o| {
+        o.driver = "rtw89_8852bu".into();
+        o.wiphy
+            .lock()
+            .unwrap()
+            .iftypes
+            .retain(|t| *t != IfType::Adhoc);
+    });
+    let mut settings = fx.settings();
+    settings.allow_untested = true;
+    settings.tx_ampdu = Some(true);
+    settings.tx_amsdu = true;
+    let mut backend = fx.backend_with(settings);
+    backend.up().await.unwrap();
+    let awdl = fx.awdl();
+    assert!(awdl.request_addba && awdl.qos_data);
+    assert!(!awdl.no_ack && !awdl.amsdu, "ACKed single packets");
+    assert_eq!(awdl.tx_queue, Some(196_608));
+    called(&fx, &format!("station {AP} {PHONE} 1 ht 886f")).await;
+
+    // A Mac whose capabilities come later is registered again with them.
+    let peers = fx.peers.lock().unwrap().clone().unwrap();
+    let phone = peers.borrow()[0].clone();
+    let mac = "5a:02:2d:ee:ce:01";
+    let mut other = PeerInfo {
+        mac: mac.parse().unwrap(),
+        name: "Mac".into(),
+        devclass: 1,
+        rssi: None,
+        ht: None,
+    };
+    peers.send_replace(vec![phone.clone(), other.clone()]);
+    called(&fx, &format!("station {AP} {mac} 2")).await;
+    other.ht = Some(IPHONE_HT);
+    peers.send_replace(vec![phone, other]);
+    called(&fx, &format!("station {AP} {mac} 2 ht 886f")).await;
+    let calls = fx.ops.calls();
+    assert!(calls.contains(&format!("del station {AP} {mac}")));
+    assert!(!calls.contains(&format!("del station {AP} {PHONE}")));
+    backend.down().await.unwrap();
+}
+
 /// Waits for the fake system to be asked for `call`.
 async fn called(fx: &Fx, call: &str) {
     for _ in 0..200 {
@@ -1057,6 +1117,7 @@ async fn peer_stations_registers_each_peer_on_an_open_hidden_ap() {
         name: "Mac".into(),
         devclass: 1,
         rssi: None,
+        ht: None,
     };
     let other = "5a:02:2d:ee:ce:01";
     // A refused peer leaves its ID free and the rest registered.

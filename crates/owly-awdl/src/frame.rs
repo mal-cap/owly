@@ -35,6 +35,7 @@ impl Frame {
 /// Frame control values, type and subtype.
 pub mod fc {
     pub const ACTION: u16 = 0x00d0;
+    pub const BLOCK_ACK: u16 = 0x0094;
     pub const DATA: u16 = 0x0008;
     pub const QOS_DATA: u16 = 0x0088;
     pub const TYPE_SUBTYPE: u16 = 0x00fc;
@@ -123,6 +124,8 @@ pub enum Received<'a> {
         amsdu: bool,
         body: &'a [u8],
     },
+    /// A Block Ack: `src` got frames `dst` sent it as an A-MPDU.
+    BlockAck { dst: MacAddr, src: MacAddr },
     /// Anything else on the air.
     Other,
 }
@@ -145,7 +148,14 @@ pub fn parse(bytes: &[u8]) -> Result<Received<'_>, Error> {
     // Control frames (ACK, RTS, CTS, Block Ack) and extension frames have
     // no three-address header, and a monitor hears plenty of them: they're
     // not AWDL, not malformed.
-    let t = b.le16(0)? & fc::TYPE;
+    let t = b.le16(0)?;
+    if t & (fc::TYPE | fc::TYPE_SUBTYPE) == fc::BLOCK_ACK {
+        return Ok(Received::BlockAck {
+            dst: b.mac(4)?,
+            src: b.mac(10)?,
+        });
+    }
+    let t = t & fc::TYPE;
     if t != fc::TYPE_MANAGEMENT && t != fc::TYPE_DATA {
         return Ok(Received::Other);
     }
@@ -382,6 +392,21 @@ pub fn addba_window(requested: u16) -> u16 {
         0 => 64,
         n => n.min(64),
     }
+}
+
+/// AWDL-15: a request to open a Block Ack session for TID 0 with the frame
+/// numbered `start`: immediate Block Ack, a window of 64, no A-MSDU inside
+/// A-MPDUs, no timeout.
+pub fn addba_request(src: MacAddr, dst: MacAddr, seq: u16, token: u8, start: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER_LEN + 9);
+    put_header(&mut out, fc::ACTION, dst, src, seq);
+    out.u8(CATEGORY_BLOCK_ACK);
+    out.u8(ADDBA_REQUEST);
+    out.u8(token);
+    out.le16(0x0002 | (64 << 6));
+    out.le16(0);
+    out.le16((start & 0x0fff) << 4);
+    out
 }
 
 /// AWDL-15: an ADDBA response accepting a request, as legacy patch

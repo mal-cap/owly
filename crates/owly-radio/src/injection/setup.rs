@@ -21,6 +21,10 @@ use crate::quirks::Mode;
 use crate::rundir::Process;
 use crate::sys::Ops;
 
+/// The radio's queue with `tx_ampdu`, unless radio.toml sets one: enough
+/// for full A-MPDUs, and little enough to go before the peer's slot ends.
+const AMPDU_QUEUE: usize = 196_608;
+
 /// How long the active monitor has to take a channel while it's busy.
 const BUSY_WAIT: Duration = Duration::from_millis(500);
 
@@ -40,6 +44,9 @@ pub(crate) struct Prepared {
     /// The hidden AP to register each valid peer on as a station, when the
     /// driver's `peer_stations` asks for that.
     pub stations: Option<String>,
+    /// Register them with their HT capabilities, so the driver sends them
+    /// A-MPDUs.
+    pub station_ht: bool,
 }
 
 /// The connected station a concurrent session runs beside, and its AP's
@@ -298,8 +305,26 @@ impl Setup<'_> {
             channel: Channel(channel),
             presence: Presence::Fixed,
         };
-        let stations = (hostapd.is_some() && self.station.quirk.peer_stations).then(|| AP.into());
+        let ampdu = hostapd.is_some()
+            && self
+                .settings
+                .tx_ampdu
+                .unwrap_or(self.station.quirk.tx_ampdu);
+        let stations =
+            (hostapd.is_some() && (ampdu || self.station.quirk.peer_stations)).then(|| AP.into());
         let mut prepared = self.finish(mode, radio, sta_mac, Announce::FIXED, hostapd);
+        if ampdu {
+            // Only ACKed QoS data goes in an A-MPDU. An A-MSDU would take
+            // the packets' place in it, and ath12k's data path drops large
+            // frames.
+            let awdl = &mut prepared.awdl;
+            awdl.request_addba = true;
+            awdl.qos_data = true;
+            awdl.no_ack = false;
+            awdl.amsdu = false;
+            awdl.tx_queue.get_or_insert(AMPDU_QUEUE);
+        }
+        prepared.station_ht = ampdu;
         prepared.rejoin = rejoin;
         prepared.stations = stations;
         Ok(prepared)
@@ -352,6 +377,7 @@ impl Setup<'_> {
             rejoin: None,
             beside: None,
             stations: None,
+            station_ht: false,
         }
     }
 

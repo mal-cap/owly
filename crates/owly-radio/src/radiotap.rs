@@ -13,6 +13,9 @@ pub struct Rx<'a> {
     pub rssi: Option<i8>,
     /// The frequency it was heard on, MHz.
     pub freq: Option<u16>,
+    /// Set when this is the kernel's report on a frame sent from here:
+    /// whether its receiver ACKed it.
+    pub sent: Option<bool>,
 }
 
 const FLAGS: u32 = 1;
@@ -25,11 +28,31 @@ const EXT: u32 = 31;
 
 const F_FCS: u8 = 0x10;
 const F_BADFCS: u8 = 0x40;
+const F_TX_FAIL: u16 = 0x0001;
 const F_TX_NOACK: u16 = 0x0008;
 
-/// Alignment and size of the fields before the antenna signal, which are
-/// all that's read: TSFT, flags, rate, channel, FHSS.
-const FIELDS: [(usize, usize); 5] = [(8, 8), (1, 1), (1, 1), (2, 4), (1, 2)];
+/// Alignment and size of the fields up to the TX flags, which are all
+/// that's read: TSFT, flags, rate, channel, FHSS, antenna signal and noise,
+/// lock quality, TX attenuation (three kinds), antenna, signal and noise in
+/// dB, RX flags, TX flags.
+const FIELDS: [(usize, usize); 16] = [
+    (8, 8),
+    (1, 1),
+    (1, 1),
+    (2, 4),
+    (1, 2),
+    (1, 1),
+    (1, 1),
+    (2, 2),
+    (2, 2),
+    (2, 2),
+    (1, 1),
+    (1, 1),
+    (1, 1),
+    (1, 1),
+    (2, 2),
+    (2, 2),
+];
 
 /// Reads a captured frame's radiotap header. `None` for a frame that's
 /// malformed or failed its FCS.
@@ -53,7 +76,7 @@ pub fn parse(buf: &[u8]) -> Option<Rx<'_>> {
         at += 4;
     }
     at += 4;
-    let (mut flags, mut freq, mut rssi) = (0u8, None, None);
+    let (mut flags, mut freq, mut rssi, mut sent) = (0u8, None, None, None);
     for (bit, (align, size)) in FIELDS.iter().enumerate() {
         if present & (1 << bit) == 0 {
             continue;
@@ -63,12 +86,11 @@ pub fn parse(buf: &[u8]) -> Option<Rx<'_>> {
         match bit as u32 {
             FLAGS => flags = f[0],
             CHANNEL => freq = Some(u16::from_le_bytes([f[0], f[1]])),
+            DBM_ANTSIGNAL => rssi = Some(f[0] as i8),
+            TX_FLAGS => sent = Some(u16::from_le_bytes([f[0], f[1]]) & F_TX_FAIL == 0),
             _ => {}
         }
         at += size;
-    }
-    if present & (1 << DBM_ANTSIGNAL) != 0 {
-        rssi = Some(*header.get(at)? as i8);
     }
     if flags & F_BADFCS != 0 {
         return None;
@@ -77,7 +99,12 @@ pub fn parse(buf: &[u8]) -> Option<Rx<'_>> {
     if flags & F_FCS != 0 || ends_in_fcs(frame) {
         frame = frame.get(..frame.len().checked_sub(4)?)?;
     }
-    Some(Rx { frame, rssi, freq })
+    Some(Rx {
+        frame,
+        rssi,
+        freq,
+        sent,
+    })
 }
 
 /// ath12k (WCN7850) appends the FCS without setting radiotap's FCS flag.
@@ -190,6 +217,31 @@ mod tests {
         let mut long = buf.clone();
         long[2] = 200;
         assert_eq!(parse(&long), None);
+    }
+
+    // As mac80211 reports a frame sent through a monitor: TX flags and the
+    // number of retries.
+    #[test]
+    fn tells_a_report_on_a_frame_of_ours_from_one_heard() {
+        let report = |flags: u16| {
+            let mut f = vec![0, 0, 11, 0];
+            f.extend_from_slice(&(1u32 << TX_FLAGS | 1 << 17).to_le_bytes());
+            f.extend_from_slice(&flags.to_le_bytes());
+            f.extend_from_slice(&[0]);
+            f.extend_from_slice(b"frame");
+            f
+        };
+        let acked = report(0);
+        let rx = parse(&acked).unwrap();
+        assert_eq!((rx.frame, rx.sent), (&b"frame"[..], Some(true)));
+        assert_eq!(parse(&report(F_TX_FAIL)).unwrap().sent, Some(false));
+        let mut heard = rx_header(Some(5745), Some(-40));
+        heard.extend_from_slice(b"frame");
+        assert_eq!(parse(&heard).unwrap().sent, None);
+        // Our own frame on its way out, as it was injected.
+        let mut going = tx_header(TxRate::BASIC, false);
+        going.extend_from_slice(b"frame");
+        assert_eq!(parse(&going).unwrap().sent, None);
     }
 
     #[test]

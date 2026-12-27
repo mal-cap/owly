@@ -40,6 +40,7 @@ impl Air for MemAir {
         let _ = self.tx.send(Received {
             bytes: frame.bytes,
             rssi: Some(-40),
+            sent: None,
         });
         Ok(())
     }
@@ -260,6 +261,7 @@ async fn unicast_groups_never_recurses_on_a_spoofed_multicast_peer() {
             to_a.send(Received {
                 bytes: frame.bytes,
                 rssi: Some(-40),
+                sent: None,
             })
             .unwrap();
         }
