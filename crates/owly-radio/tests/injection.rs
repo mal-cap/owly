@@ -478,6 +478,7 @@ impl Fx {
             country: None,
             channels: None,
             aggregation: None,
+            rx_streams: None,
             tx_ampdu: None,
             tx_rate: None,
             tx_amsdu: false,
@@ -1032,11 +1033,13 @@ async fn tx_ampdu_registers_peers_with_their_ht_capabilities() {
     let mut settings = fx.settings();
     settings.allow_untested = true;
     settings.tx_ampdu = Some(true);
+    settings.rx_streams = Some(2);
     settings.tx_amsdu = true;
     let mut backend = fx.backend_with(settings);
     backend.up().await.unwrap();
     let awdl = fx.awdl();
     assert!(awdl.request_addba && awdl.qos_data);
+    assert_eq!(awdl.ht, HtCapabilities::TWO_STREAMS);
     assert!(!awdl.no_ack && !awdl.amsdu, "ACKed single packets");
     assert_eq!(awdl.tx_queue, Some(196_608));
     called(&fx, &format!("station {AP} {PHONE} 1 ht 886f")).await;

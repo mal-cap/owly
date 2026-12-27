@@ -95,6 +95,8 @@ pub struct Settings {
     pub channels: Option<Vec<u8>>,
     /// Overrides the quirk's `rx_ampdu`.
     pub aggregation: Option<bool>,
+    /// Overrides the quirk's `rx_streams`.
+    pub rx_streams: Option<u8>,
     /// Overrides the quirk's `tx_ampdu`.
     pub tx_ampdu: Option<bool>,
     /// The data frame rate.

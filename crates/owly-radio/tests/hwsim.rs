@@ -208,6 +208,7 @@ fn settings(station: &str, mode: &str, run: &Path) -> Settings {
         country: None,
         channels: None,
         aggregation: None,
+        rx_streams: None,
         tx_ampdu: None,
         tx_rate: None,
         tx_amsdu: false,

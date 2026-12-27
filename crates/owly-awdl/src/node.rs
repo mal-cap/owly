@@ -117,6 +117,8 @@ pub struct Config {
     /// AX201) holds up every frame behind it. Lost, it costs a TCP
     /// retransmission instead.
     pub no_ack: bool,
+    /// What it receives, for the HT Capabilities TLV: peers send no faster.
+    pub ht: HtCapabilities,
     /// Accept a peer's Block Ack session (AWDL-15).
     pub accept_addba: bool,
     /// Open Block Ack sessions towards peers (AWDL-15), for a radio whose
@@ -169,6 +171,7 @@ impl Config {
             radio,
             rate: TxRate::BASIC,
             no_ack,
+            ht: HtCapabilities::ONE_STREAM,
             accept_addba: false,
             request_addba: false,
             amsdu: false,
@@ -211,8 +214,6 @@ pub struct Stats {
 
 /// Announced in the Version TLV: macOS, as legacy announced.
 const DEVCLASS: u8 = tlv::devclass::MACOS;
-/// What the HT Capabilities TLV announces.
-const HT: HtCapabilities = HtCapabilities::ONE_STREAM;
 /// PSFs every 110 TU (§3.2).
 const PSF_INTERVAL_TU: u16 = 110;
 /// Peers unheard for this long are dropped: 5 s, as legacy patch `owl-07`
@@ -980,7 +981,7 @@ impl Node {
             psf_interval_tu: PSF_INTERVAL_TU,
             sequence: &self.sequence,
             election: &self.election,
-            ht: Some(HT),
+            ht: Some(self.cfg.ht),
         };
         let mif = subtype == frame::subtype::MIF;
         let bytes = frame::action_frame(self.cfg.addr, seq, subtype, now.micros() as u32, |out| {

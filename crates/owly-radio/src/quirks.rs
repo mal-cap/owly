@@ -66,6 +66,10 @@ pub struct Quirk {
     /// peer: `hidden_ap_open` then goes with it.
     #[serde(default)]
     pub peer_stations: bool,
+    /// Spatial streams to announce as received, 1 (the default) or 2.
+    /// radio.toml's `rx_streams` overrides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_streams: Option<u8>,
     /// Send A-MPDUs: register the peers as `peer_stations` does, with their
     /// HT capabilities, and open the Block Ack sessions the firmware asks
     /// for in a way iPhones don't answer. radio.toml's `tx_ampdu` overrides

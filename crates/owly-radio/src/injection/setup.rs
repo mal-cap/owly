@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use owly_awdl::tlv::HtCapabilities;
 use owly_awdl::{Channel, Presence, RadioConstraints};
 
 use crate::radio::{Announce, Error, MacAddr};
@@ -355,6 +356,9 @@ impl Setup<'_> {
         let quirk_rate = self.station.quirk.tx_rate().ok().flatten();
         if let Some(rate) = self.settings.tx_rate.or(quirk_rate) {
             awdl.rate = rate;
+        }
+        if self.settings.rx_streams.or(self.station.quirk.rx_streams) == Some(2) {
+            awdl.ht = HtCapabilities::TWO_STREAMS;
         }
         awdl.accept_addba = self
             .settings

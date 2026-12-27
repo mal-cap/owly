@@ -196,6 +196,7 @@ reconnect_after = true   # overrides the driver's reconnect_after_monitor
 country = "DE"           # exclusive modes: the regulatory domain to ask for, else the AP's; with neither, no 5 GHz
 channels = [6]           # exclusive modes: overrides the driver's channel order
 aggregation = true       # overrides the driver's rx_ampdu: accept the phone's Block Ack session
+rx_streams = 2           # overrides the driver's rx_streams: receive two spatial streams
 tx_ampdu = true          # overrides the driver's tx_ampdu: send bundled frames (A-MPDUs)
 tx_rate = "mcs7"         # overrides the driver's tx_rate: the data frame rate
 hostapd = "/usr/sbin/hostapd" # for a hidden AP, on cards with no ad-hoc mode; else found on PATH

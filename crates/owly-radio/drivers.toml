@@ -32,6 +32,7 @@
 #                sixteen, and 44 or 149 several). Shared mode uses the AP's
 #   rx_ampdu     accept the phone's Block Ack session (AWDL-15), where the
 #                hardware answers its A-MPDUs itself (default false)
+#   rx_streams   spatial streams to announce as received, 1 or 2 (default 1)
 #   tx_noack     send unicast once, without waiting for the hardware's ACK
 #                (default: true in exclusive and active-monitor modes, as
 #                legacy did on every fixed radio, false in shared mode). A

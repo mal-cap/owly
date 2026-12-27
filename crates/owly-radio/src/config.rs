@@ -7,6 +7,7 @@
 //! country = "DE"           # exclusive modes: the regulatory domain to ask for, else the AP's
 //! channels = [6]           # exclusive modes: overrides the driver's channel order
 //! aggregation = true       # overrides the driver's rx_ampdu: accept the phone's Block Ack session
+//! rx_streams = 2           # overrides the driver's rx_streams: receive two spatial streams
 //! tx_ampdu = true          # overrides the driver's tx_ampdu: send bundled frames (A-MPDUs)
 //! tx_rate = "mcs7"         # overrides the driver's tx_rate: the data frame rate
 //! hostapd = "/usr/sbin/hostapd" # for a hidden AP, on cards with no ad-hoc mode; else found on PATH
@@ -44,6 +45,7 @@ pub struct Config {
     pub country: Option<String>,
     pub channels: Option<Vec<u8>>,
     pub aggregation: Option<bool>,
+    pub rx_streams: Option<u8>,
     pub tx_ampdu: Option<bool>,
     pub tx_rate: Option<String>,
     pub hostapd: Option<PathBuf>,
@@ -96,6 +98,9 @@ impl Config {
                 "{CONFIG}: channel {c} isn't one of AirDrop's (6, 44, 149)"
             ));
         }
+        if let Some(n) = self.rx_streams.filter(|n| ![1, 2].contains(n)) {
+            return Err(format!("{CONFIG}: rx_streams is 1 or 2, not {n}"));
+        }
         Ok(Settings {
             station: self.station,
             allow_untested: self.allow_untested,
@@ -103,6 +108,7 @@ impl Config {
             country: self.country,
             channels: self.channels,
             aggregation: self.aggregation,
+            rx_streams: self.rx_streams,
             tx_ampdu: self.tx_ampdu,
             tx_rate,
             tx_amsdu: self.tx_amsdu,

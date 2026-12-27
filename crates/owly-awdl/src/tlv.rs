@@ -178,11 +178,20 @@ pub struct HtCapabilities {
 }
 
 impl HtCapabilities {
-    /// One spatial stream, all its MCS: what a node here announces.
+    /// One spatial stream, all its MCS: what a node here announces unless
+    /// told otherwise.
     pub const ONE_STREAM: HtCapabilities = HtCapabilities {
         capabilities: 0x11ce,
         ampdu_params: 0x1b,
         rx_mcs: 0xff,
+    };
+
+    /// Two spatial streams, with the short guard interval at 20 MHz too:
+    /// 144 Mbit/s where one stream takes 65.
+    pub const TWO_STREAMS: HtCapabilities = HtCapabilities {
+        capabilities: 0x11ee,
+        ampdu_params: 0x1b,
+        rx_mcs: 0xffff,
     };
 
     /// The mask may be longer than one byte; bits past MCS 31 are
@@ -445,7 +454,10 @@ pub fn put_ht_capabilities(out: &mut Vec<u8>, ht: &HtCapabilities) {
         v.le16(0);
         v.le16(ht.capabilities);
         v.u8(ht.ampdu_params);
-        v.u8(ht.rx_mcs as u8);
+        // As many bytes of the mask as it has streams.
+        let mask = ht.rx_mcs.to_le_bytes();
+        let used = 4 - ht.rx_mcs.leading_zeros() as usize / 8;
+        v.extend_from_slice(&mask[..used.max(1)]);
         v.le16(0);
     });
 }
@@ -639,6 +651,11 @@ mod tests {
         v.truncate(6);
         assert_eq!(HtCapabilities::parse(&v).unwrap().rx_mcs, 0xff);
         assert_eq!(HtCapabilities::ONE_STREAM.max_amsdu(), 3839);
+        for ht in [HtCapabilities::ONE_STREAM, HtCapabilities::TWO_STREAMS] {
+            let mut out = Vec::new();
+            put_ht_capabilities(&mut out, &ht);
+            assert_eq!(HtCapabilities::parse(&out[3..]).unwrap(), ht);
+        }
         v.truncate(5);
         assert!(HtCapabilities::parse(&v).is_err());
     }
